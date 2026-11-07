@@ -163,3 +163,35 @@ git commit -m x"`;
     expect(classifyCommand(command).kind).toBe("allow");
   });
 });
+
+describe("extended mutators", () => {
+  const mutators = [
+    "git reset --hard",
+    "git reset HEAD~1",
+    "git checkout -- .",
+    "git checkout -b feature",
+    "git switch main",
+    "git restore f.txt",
+    "git rebase -i main",
+    "git merge other",
+    "git cherry-pick abc123",
+    "git revert abc123",
+    "git clean -fd",
+    "git rm f.txt",
+    "git mv a b",
+    "git branch -D feature",
+    "git branch --delete feature",
+  ];
+  for (const command of mutators) {
+    it(`denies ${command}`, () => {
+      expect(classifyCommand(command).kind).toBe("deny");
+    });
+  }
+
+  it("still allows read-only branch and stash inspection", () => {
+    expect(classifyCommand("git branch").kind).toBe("allow");
+    expect(classifyCommand("git branch -a").kind).toBe("allow");
+    expect(classifyCommand("git stash list").kind).toBe("allow");
+    expect(classifyCommand("git stash show").kind).toBe("allow");
+  });
+});

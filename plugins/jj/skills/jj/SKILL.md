@@ -7,7 +7,9 @@ description: 'Working with jujutsu (jj). Use when the checkout is jj-managed and
 
 This checkout is jj-managed: drive it with `jj`, not `git`. Commits,
 descriptions, bookmarks, and the working copy all belong to jj. Read-only
-`git` (`log`, `diff`, `show`, `status`) is fine. `git` writes are refused.
+`git` (`log`, `diff`, `show`, `status`, `branch` without a delete flag,
+`stash list`/`show`) is fine. `git` writes, history rewrites, and branch
+deletions are refused.
 
 ## Command mapping
 

@@ -92,10 +92,32 @@ export function splitCommands(command: string): string[] {
 
 const GIT_WRITES = new Set(["add", "commit", "stash"]);
 const GIT_FETCHES = new Set(["fetch", "pull"]);
+
+/** History or working-copy operations that would move things behind jj's back. */
+const GIT_MUTATORS = new Set([
+	"reset",
+	"checkout",
+	"switch",
+	"restore",
+	"rebase",
+	"merge",
+	"cherry-pick",
+	"revert",
+	"clean",
+	"rm",
+	"mv",
+]);
+
+const BRANCH_WRITE_FLAGS = new Set(["-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-f", "--force"]);
+
+const STASH_READS = new Set(["list", "show"]);
 const FLAGS_WITH_ARG = new Set(["-C", "-R", "-c", "--git-dir", "--work-tree", "--repository", "--at-op", "--config"]);
 
 const GIT_WRITE_REASON =
 	"This is a jj checkout: describe `@` with `jj describe -m`, then `jj new` (or `jj commit -m`) to start the next change. `git add`/`git stash` are not used here.";
+
+const GIT_MUTATOR_REASON =
+	"This is a jj checkout, and `git` must not move the working copy or rewrite history behind jj's back. Use `jj new`, `jj squash`, `jj rebase`, `jj split`, `jj abandon`, `jj bookmark` or `jj op restore` instead. Ask the operator if none of those fits.";
 
 const FETCH_REASON =
 	"A fetch moves local bookmarks to different commits and can wreck bookmarks involved in a pending CI merge. Ask the operator for this run.";
@@ -115,15 +137,24 @@ function pastGlobalFlags(tokens: string[]): string[] {
 }
 
 function classifySegment(segment: string): Decision {
-	const [program, subcommand = "", third = ""] = pastGlobalFlags(segment.split(/\s+/));
-	if (program === "git") {
-		if (GIT_WRITES.has(subcommand)) return { kind: "deny", reason: GIT_WRITE_REASON };
-		if (GIT_FETCHES.has(subcommand)) return { kind: "ask", reason: FETCH_REASON };
-	}
+	const tokens = pastGlobalFlags(segment.split(/\s+/));
+	const [program, subcommand = "", ...rest] = tokens;
+	if (program === "git") return classifyGit(subcommand, rest);
 	if (program === "jj") {
-		if (subcommand === "git" && third === "fetch") return { kind: "ask", reason: FETCH_REASON };
+		if (subcommand === "git" && rest[0] === "fetch") return { kind: "ask", reason: FETCH_REASON };
 		if (subcommand === "edit") return { kind: "ask", reason: JJ_EDIT_REASON };
 	}
+	return { kind: "allow" };
+}
+
+function classifyGit(subcommand: string, rest: string[]): Decision {
+	if (subcommand === "stash" && STASH_READS.has(rest[0] ?? "")) return { kind: "allow" };
+	if (subcommand === "branch") {
+		return rest.some((flag) => BRANCH_WRITE_FLAGS.has(flag)) ? { kind: "deny", reason: GIT_MUTATOR_REASON } : { kind: "allow" };
+	}
+	if (GIT_WRITES.has(subcommand)) return { kind: "deny", reason: GIT_WRITE_REASON };
+	if (GIT_MUTATORS.has(subcommand)) return { kind: "deny", reason: GIT_MUTATOR_REASON };
+	if (GIT_FETCHES.has(subcommand)) return { kind: "ask", reason: FETCH_REASON };
 	return { kind: "allow" };
 }
 
