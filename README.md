@@ -43,10 +43,15 @@ Tests: `cd plugins/jj && bun test`
 pi install "$PWD/plugins/todo"
 ```
 
-A `todo` tool for the session list: `add`, `done`, `undo`, `drop`, `list`,
-`renumber`. It owns the file, so IDs stay stable, statuses stay valid, and
-the returned table is rendered rather than retyped. `/todo` opens the list as
-an overlay (`esc` closes, up/down scrolls).
+A `todo` tool for the session list: `add`, `done`, `undo`, `drop`, `active`,
+`blocked`, `later`, `list`, `renumber`. It owns the file, so IDs stay stable,
+statuses stay valid, and the returned table is rendered rather than retyped.
+
+`/todo <text>` is the shorthand for adding — one item, or several where that
+is clearly right — and a bare `/todo` asks the agent to build the list from
+the conversation (or ask what to track). Other changes stay in plain language:
+"mark B done", "drop C", "T2 is blocked: needs D1". To *read* the list, use the
+side pane (`/view todo`, or it opens itself on the first write), not the chat.
 
 State is plain markdown at `~/.pi/agent/todo/<session-id>.md` unless
 `PI_TODO_DIR` is set — hand-editable, per session, and it survives a restart.

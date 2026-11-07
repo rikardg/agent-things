@@ -79,7 +79,7 @@ No host detected: one notification per session, then silence.
 - Changing pi's TUI, or asking upstream for a right-side widget placement.
 - Several viewers per slot, or one pane shared between sessions.
 - Windows terminals.
-- Replacing the `/todo` overlay, which stays the way to read a long list.
+- Replacing the `/todo` overlay. (It was removed on 2026-11-08, once the pane and the `/todo` add shorthand covered both jobs.)
 
 ## Risks
 

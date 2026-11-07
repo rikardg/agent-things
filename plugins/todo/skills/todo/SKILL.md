@@ -10,6 +10,11 @@ One list per session, kept so a resumed session finds it again. Prefer the
 rendered table. Without the tool, maintain the file yourself in the format
 below.
 
+The operator's shorthand is the `/todo` template: `/todo fix the parser` and
+`/todo add the review findings` both mean "add this", and a bare `/todo` means
+"work out what belongs on the list — or ask". So when one of those turns
+arrives, the text is the item, not a change of subject.
+
 - pi with the `todo` extension: the tool handles it; the file lives at
   `~/.pi/agent/todo/<session-id>.md` (or under `$PI_TODO_DIR` when set).
 - Anything else: keep `todo.md` in the session's scratch directory and follow

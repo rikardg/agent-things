@@ -2,6 +2,10 @@
 
 2026-11-07 · design · status: awaiting approval
 
+> 2026-11-08: the `/todo` overlay described below was removed. `/todo` is now
+the add shorthand (a prompt template) and the list is read in the side pane
+(`docs/superpowers/specs/2026-11-07-md-viewer-design.md`).
+
 ## Intent
 
 A project-specific agent setup mixes project guidance with general agent

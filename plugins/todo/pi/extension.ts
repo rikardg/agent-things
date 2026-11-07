@@ -1,13 +1,10 @@
 import { type ExtensionAPI, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
-import { Markdown, truncateToWidth } from "@earendil-works/pi-tui";
+import { Markdown } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { applyAction } from "../src/actions.ts";
 import { readBoard, todoPath, writeBoard } from "../src/file.ts";
 import { render } from "../src/store.ts";
-
-const PAGE = 20;
-const HINT = "up/down scrolls, escape closes";
 
 const DESCRIPTION = [
 	"The session TODO list: add items, mark them active, done, blocked, later or dropped, show the list, renumber.",
@@ -48,51 +45,4 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerCommand("todo", {
-		description: "Show the session TODO list",
-		handler: async (_args, ctx) => {
-			const text = render(readBoard(todoPath(ctx.sessionManager.getSessionId())));
-			if (ctx.mode !== "tui") {
-				ctx.ui.notify(text, "info");
-				return;
-			}
-
-			await ctx.ui.custom<void>(
-				(tui, theme, keybindings, done) => {
-					const markdown = new Markdown(text, 0, 0, getMarkdownTheme());
-					let offset = 0;
-					let lastOffset = 0;
-					let cache: { width: number; lines: string[] } | undefined;
-
-					return {
-						render(width: number): string[] {
-							if (cache && cache.width === width) return cache.lines;
-							const all = markdown.render(width);
-							lastOffset = Math.max(0, all.length - PAGE);
-							offset = Math.min(offset, lastOffset);
-							const visible = all.slice(offset, offset + PAGE);
-							visible.push(truncateToWidth(theme.fg("dim", HINT), width));
-							cache = { width, lines: visible };
-							return visible;
-						},
-						handleInput(data: string): void {
-							if (keybindings.matches(data, "tui.select.cancel")) {
-								done();
-								return;
-							}
-							if (keybindings.matches(data, "tui.select.up")) offset = Math.max(0, offset - 1);
-							else if (keybindings.matches(data, "tui.select.down")) offset = Math.min(lastOffset, offset + 1);
-							else return;
-							cache = undefined;
-							tui.requestRender();
-						},
-						invalidate(): void {
-							cache = undefined;
-						},
-					};
-				},
-				{ overlay: true },
-			);
-		},
-	});
 }

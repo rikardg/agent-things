@@ -3,12 +3,23 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "keywords": ["pi-package"],
+  "keywords": [
+    "pi-package"
+  ],
   "pi": {
-    "skills": ["./skills"],
-    "extensions": ["./pi/extension.ts"]
+    "skills": [
+      "./skills"
+    ],
+    "extensions": [
+      "./pi/extension.ts"
+    ],
+    "prompts": [
+      "./prompts"
+    ]
   },
-  "scripts": { "test": "bun test" },
+  "scripts": {
+    "test": "bun test"
+  },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
     "typebox": "*"
