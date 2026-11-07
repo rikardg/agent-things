@@ -1,0 +1,14 @@
+#!/usr/bin/env bun
+import { parsePaneArgs, runPane } from "../src/pane.ts";
+import { renderColumns } from "../src/width.ts";
+
+const { file, once } = parsePaneArgs(process.argv.slice(2));
+const columns = renderColumns(process.stdout.columns ?? 80);
+
+await runPane({
+	file,
+	once,
+	columns,
+	write: (text) => process.stdout.write(text),
+	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+});
