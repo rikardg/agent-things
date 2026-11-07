@@ -1,10 +1,9 @@
-export type Status = "todo" | "active" | "done" | "blocked" | "later" | "dropped";
+export type Status = "todo" | "active" | "done" | "blocked" | "later" | "dropped" | `blocked: ${string}`;
 
 export interface Item {
 	id: string;
 	text: string;
 	status: Status;
-	note?: string;
 }
 
 /** `prefix` is "" for the plain-letter table; `name` is absent when the table has no heading. */
@@ -21,7 +20,13 @@ export interface Board {
 
 const STATUSES = new Set<string>(["todo", "active", "done", "blocked", "later", "dropped"]);
 
+/** A plain status word, or `blocked: <reason>`, which carries its reason in the cell. */
+export function isValidStatus(value: string): boolean {
+	return STATUSES.has(value) || /^blocked: \S/.test(value);
+}
+
 const SECTION_HEADING = /^\*\*(\w+)\s*·\s*(.+?)\*\*$/;
+const OTHER_HEADING = /^\*\*Other\*\*$/;
 const ARCHIVE_HEADING = /^##\s+Done\b/;
 
 function cellsOf(line: string): string[] {
@@ -29,14 +34,16 @@ function cellsOf(line: string): string[] {
 	return body.split("|").map((cell) => cell.trim());
 }
 
+const ALIGNMENT = /^:?-+:?$/;
+
 function isTableNoise(cells: string[]): boolean {
-	return cells[0] === "ID" || cells[0] === "Old ID" || cells.every((cell) => /^-+$/.test(cell));
+	if (cells[0] === "ID" || cells[0] === "Old ID") return true;
+	return cells.every((cell) => cell === "" || ALIGNMENT.test(cell)) && cells.some((cell) => ALIGNMENT.test(cell));
 }
 
 function toItem(cells: string[]): Item {
-	const [id, text, status = ""] = cells;
-	const item: Item = { id, text: text.replace(/~~/g, ""), status: STATUSES.has(status) ? (status as Status) : "todo" };
-	return item;
+	const [id, text = "", status = ""] = cells;
+	return { id, text: text.replace(/~~/g, ""), status: isValidStatus(status) ? (status as Status) : "todo" };
 }
 
 export function parse(markdown: string): Board {
@@ -52,6 +59,13 @@ export function parse(markdown: string): Board {
 			continue;
 		}
 
+		if (OTHER_HEADING.test(trimmed)) {
+			const other: Section = { prefix: "", items: [] };
+			board.sections.push(other);
+			items = other.items;
+			continue;
+		}
+
 		const heading = trimmed.match(SECTION_HEADING);
 		if (heading) {
 			const section: Section = { prefix: heading[1], name: heading[2].trim(), items: [] };
@@ -62,7 +76,7 @@ export function parse(markdown: string): Board {
 
 		if (!trimmed.startsWith("|")) continue;
 		const cells = cellsOf(trimmed);
-		if (!cells[0] || isTableNoise(cells)) continue;
+		if (cells.length < 2 || !cells[0] || isTableNoise(cells)) continue;
 
 		if (items === null) {
 			const plain: Section = { prefix: "", items: [] };
@@ -87,9 +101,15 @@ const TABLE_HEAD = ["| ID | Item | Status | |", "|---|---|---|---|"];
 
 export function render(board: Board): string {
 	const lines = ["# TODO"];
+	const hasNamed = board.sections.some((section) => section.name);
 	for (const section of board.sections) {
+		const heading = section.name
+			? `**${section.prefix} · ${section.name}**`
+			: hasNamed && section.prefix === ""
+				? "**Other**"
+				: null;
 		lines.push("");
-		if (section.name) lines.push(`**${section.prefix} · ${section.name}**`, "");
+		if (heading) lines.push(heading, "");
 		lines.push(...TABLE_HEAD, ...section.items.map(row));
 	}
 	if (board.archived.length > 0) {
@@ -103,6 +123,12 @@ function clone(board: Board): Board {
 	return structuredClone(board);
 }
 
+function letterIndex(id: string): number {
+	const letters = id.toUpperCase();
+	if (letters.length === 1) return letters.charCodeAt(0) - 65;
+	return 26 + (letters.charCodeAt(0) - 65) * 26 + (letters.charCodeAt(1) - 65);
+}
+
 function letterId(index: number): string {
 	if (index < 26) return String.fromCharCode(65 + index);
 	const rest = index - 26;
@@ -112,7 +138,10 @@ function letterId(index: number): string {
 /** Next free ID in a section: letters for the plain table, prefix + n otherwise. */
 export function nextId(board: Board, prefix: string): string {
 	const items = board.sections.find((s) => s.prefix === prefix)?.items ?? [];
-	if (prefix === "") return letterId(items.length);
+	if (prefix === "") {
+		const highest = items.reduce((max, item) => (/^[A-Z]+$/.test(item.id) ? Math.max(max, letterIndex(item.id)) : max), -1);
+		return letterId(highest + 1);
+	}
 	const highest = items.reduce((max, item) => {
 		const number = Number.parseInt(item.id.slice(prefix.length), 10);
 		return Number.isNaN(number) ? max : Math.max(max, number);
@@ -135,7 +164,7 @@ export function addItem(board: Board, text: string, section?: string): Board {
 
 /** Change one item's status. Never mutates `board`. */
 export function setStatus(board: Board, id: string, status: Status): Board {
-	if (!STATUSES.has(status)) throw new Error(`unknown status: ${status}`);
+	if (!isValidStatus(status)) throw new Error(`unknown status: ${status}`);
 	const next = clone(board);
 	const item = next.sections.flatMap((s) => s.items).find((i) => i.id === id);
 	if (!item) throw new Error(`unknown todo id: ${id}`);
@@ -165,5 +194,6 @@ export function renumber(board: Board): { board: Board; mapping: string[] } {
 		});
 	}
 
+	next.sections = next.sections.filter((section) => section.items.length > 0);
 	return { board: next, mapping };
 }

@@ -1,12 +1,13 @@
 import { type Board, addItem, type Status, renumber, render, setStatus } from "./store.ts";
 
-export type TodoAction = "list" | "add" | "done" | "undo" | "drop" | "renumber";
+export type TodoAction = "list" | "add" | "done" | "undo" | "drop" | "active" | "blocked" | "later" | "renumber";
 
 export interface ActionParams {
 	action: TodoAction;
 	items?: string[];
 	id?: string;
 	section?: string;
+	reason?: string;
 }
 
 function requireId(params: ActionParams): string {
@@ -42,6 +43,12 @@ export function applyAction(board: Board, params: ActionParams): { board: Board;
 			return withStatus(board, requireId(params), "todo");
 		case "drop":
 			return withStatus(board, requireId(params), "dropped");
+		case "active":
+			return withStatus(board, requireId(params), "active");
+		case "later":
+			return withStatus(board, requireId(params), "later");
+		case "blocked":
+			return withStatus(board, requireId(params), params.reason ? `blocked: ${params.reason}` : "blocked");
 		case "renumber": {
 			const result = renumber(board);
 			const prefix = result.mapping.length > 0 ? `${result.mapping.join(", ")}\n\n` : "";

@@ -30,3 +30,12 @@ describe("applyAction", () => {
     expect(text).toBe("# TODO\n");
   });
 });
+
+describe("review fixes: status actions", () => {
+  it("sets active, blocked with a reason, and later", () => {
+    const added = applyAction(parse(""), { action: "add", items: ["One"] }).board;
+    expect(applyAction(added, { action: "active", id: "A" }).board.sections[0].items[0].status).toBe("active");
+    expect(applyAction(added, { action: "blocked", id: "A", reason: "needs D1" }).board.sections[0].items[0].status).toBe("blocked: needs D1");
+    expect(applyAction(added, { action: "later", id: "A" }).board.sections[0].items[0].status).toBe("later");
+  });
+});

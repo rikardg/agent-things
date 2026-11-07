@@ -135,3 +135,38 @@ describe("renumber", () => {
     expect(renumber(board).mapping).toEqual([]);
   });
 });
+
+describe("review fixes: statuses and hand edits", () => {
+  it("keeps blocked with its reason", () => {
+    const board = parse("| ID | Item | Status | |\n|---|---|---|---|\n| A | Wire API | blocked: needs D1 | |\n");
+    expect(board.sections[0].items[0].status).toBe("blocked: needs D1");
+    expect(render(board)).toContain("| A | Wire API | blocked: needs D1 | |");
+  });
+
+  it("does not crash on a stray pipe line and ignores alignment rows", () => {
+    const board = parse("| ID | Item | Status | |\n| :--- | :--- | :--- | :--- |\n| A | One | todo | |\n| stray\n");
+    expect(board.sections[0].items.map((i) => i.id)).toEqual(["A"]);
+  });
+
+  it("does not reuse a letter after a hand deletion", () => {
+    const board = parse("| ID | Item | Status | |\n|---|---|---|---|\n| B | Two | todo | |\n");
+    expect(addItem(board, "Three").sections[0].items.map((i) => i.id)).toEqual(["B", "C"]);
+  });
+
+  it("recognises the Other heading", () => {
+    const board = parse("**Other**\n\n| ID | Item | Status | |\n|---|---|---|---|\n| A | One | todo | |\n");
+    expect(board.sections[0]).toMatchObject({ prefix: "" });
+    expect(board.sections[0].items).toHaveLength(1);
+  });
+
+  it("renders Other when plain and named sections coexist", () => {
+    let board = addItem(parse(""), "Plain");
+    board = addItem(board, "Cat", "D");
+    expect(render(board)).toContain("**Other**");
+  });
+
+  it("drops empty sections on renumber", () => {
+    const board = setStatus(addItem(parse(""), "One", "D"), "D1", "done");
+    expect(renumber(board).board.sections).toHaveLength(0);
+  });
+});
