@@ -33,14 +33,28 @@ export function splitCommands(command: string): string[] {
 }
 
 const GIT_WRITES = new Set(["add", "commit", "stash"]);
+const GIT_FETCHES = new Set(["fetch", "pull"]);
 
 const GIT_WRITE_REASON =
 	"This is a jj checkout: describe `@` with `jj describe -m`, then `jj new` (or `jj commit -m`) to start the next change. `git add`/`git stash` are not used here.";
 
+const FETCH_REASON =
+	"A fetch moves local bookmarks to different commits and can wreck bookmarks involved in a pending CI merge. Ask the operator for this run.";
+
+const JJ_EDIT_REASON =
+	"`jj edit` checks a change out directly and silently snapshots files that are git-ignored where @ is now but not at the target. Use `jj new <rev>` instead.";
+
 function classifySegment(segment: string): Decision {
 	const tokens = segment.split(/\s+/);
-	const [program, subcommand = ""] = tokens;
-	if (program === "git" && GIT_WRITES.has(subcommand)) return { kind: "deny", reason: GIT_WRITE_REASON };
+	const [program, subcommand = "", third = ""] = tokens;
+	if (program === "git") {
+		if (GIT_WRITES.has(subcommand)) return { kind: "deny", reason: GIT_WRITE_REASON };
+		if (GIT_FETCHES.has(subcommand)) return { kind: "ask", reason: FETCH_REASON };
+	}
+	if (program === "jj") {
+		if (subcommand === "git" && third === "fetch") return { kind: "ask", reason: FETCH_REASON };
+		if (subcommand === "edit") return { kind: "ask", reason: JJ_EDIT_REASON };
+	}
 	return { kind: "allow" };
 }
 

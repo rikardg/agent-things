@@ -78,3 +78,26 @@ describe("classifyCommand allow", () => {
     });
   }
 });
+
+describe("classifyCommand ask", () => {
+  const asks = ["git fetch", "git pull --rebase", "jj git fetch", "jj edit qkx"];
+  for (const command of asks) {
+    it(`asks for ${command}`, () => {
+      expect(classifyCommand(command).kind).toBe("ask");
+    });
+  }
+
+  it("allows git remote and jj git push", () => {
+    expect(classifyCommand("git remote -v").kind).toBe("allow");
+    expect(classifyCommand("jj git push").kind).toBe("allow");
+  });
+});
+
+describe("classifyCommand reasons", () => {
+  it("explains the fetch ask", () => {
+    expect(classifyCommand("jj git fetch")).toMatchObject({ kind: "ask", reason: expect.stringContaining("bookmarks") });
+  });
+  it("explains the jj edit ask", () => {
+    expect(classifyCommand("jj edit qkx")).toMatchObject({ kind: "ask", reason: expect.stringContaining("jj new") });
+  });
+});
