@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { agentShare, renderColumns } from "./width.ts";
+import { agentShare, parsePaneWidth, renderColumns } from "./width.ts";
 
 describe("agentShare", () => {
   it("gives the viewer its columns and the agent its minimum", () => {
@@ -29,5 +29,21 @@ describe("renderColumns", () => {
     expect(renderColumns(200)).toBe(100);
     expect(renderColumns(60)).toBe(56);
     expect(renderColumns(10)).toBe(20);
+  });
+});
+
+describe("parsePaneWidth", () => {
+  const layout = '{"result":{"panes":[' +
+    '{"pane_id":"w5:p1","rect":{"x":0,"y":0,"width":180,"height":50}},' +
+    '{"pane_id":"w5:p9","rect":{"x":180,"y":0,"width":42,"height":50}}]}}';
+
+  it("reads the named pane's width, not the first rect in the layout", () => {
+    expect(parsePaneWidth(layout, "w5:p1")).toBe(180);
+    expect(parsePaneWidth(layout, "w5:p9")).toBe(42);
+  });
+
+  it("returns 0 when the pane is not in the layout", () => {
+    expect(parsePaneWidth(layout, "w5:pZ")).toBe(0);
+    expect(parsePaneWidth("error", "w5:p1")).toBe(0);
   });
 });

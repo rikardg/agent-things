@@ -18,3 +18,11 @@ export function agentShare(paneWidth: number): number {
 export function renderColumns(paneWidth: number): number {
 	return Math.max(20, Math.min(paneWidth - 4, 100));
 }
+
+/** The width of one pane in `herdr pane layout` output, or 0 when unknown. */
+export function parsePaneWidth(layout: string, paneId: string): number {
+	const escaped = paneId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const match = new RegExp(`"pane_id":"${escaped}","rect":\\{[^}]*"width":(\\d+)`).exec(layout);
+	const width = Number(match?.[1]);
+	return Number.isFinite(width) ? width : 0;
+}

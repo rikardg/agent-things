@@ -43,7 +43,7 @@ export function splitCommand(host: Host, options: SplitOptions): string[] {
 				cmd.push("--direction", "right");
 				if (ratio !== undefined) cmd.push("--ratio", String(ratio));
 			}
-			cmd.push("--no-focus", "--cwd", cwd, ...argv);
+			cmd.push("--no-focus", "--cwd", cwd);
 			return cmd;
 		}
 		case "kitty":
@@ -64,23 +64,22 @@ export function splitCommand(host: Host, options: SplitOptions): string[] {
 				cwd,
 				...argv,
 			];
-		case "tmux":
-			return [
-				"tmux",
-				"split-window",
-				"-h",
-				"-l",
-				"104",
-				"-c",
-				cwd,
-				"-P",
-				"-F",
-				"#{pane_id}",
-				shellJoin(argv),
-			];
+		case "tmux": {
+			const base = ["tmux", "split-window"];
+			const stack = belowPaneId
+				? ["-v", "-d", "-t", belowPaneId]
+				: ["-h", "-d", "-t", host.pane, "-l", "104"];
+			return [...base, ...stack, "-c", cwd, "-P", "-F", "#{pane_id}", shellJoin(argv)];
+		}
 		case "none":
 			throw new Error(host.reason);
 	}
+}
+
+/** herdr splits an empty pane; the command is typed into it afterwards. */
+export function runInPane(host: Host, paneId: string, argv: string[]): string[] {
+	if (host.kind !== "herdr") throw new Error(`runInPane is herdr-only, got ${host.kind}`);
+	return ["herdr", "pane", "run", paneId, ` exec ${shellJoin(argv)}`];
 }
 
 export function closeCommand(host: Host, paneId: string): string[] {
@@ -121,8 +120,17 @@ export function paneIdFrom(host: Host, stdout: string): string | undefined {
 	return undefined;
 }
 
-/** What to do with a slot's pane before showing a file. */
-export function reopenDecision(current: { id: string } | undefined, alive: boolean): "open" | "reuse" | "replace" {
+/**
+ * What to do with a slot's pane before showing `file`: a live pane showing the
+ * same file is reused, anything else is replaced.
+ */
+export function reopenDecision(
+	current: { id: string; file?: string } | undefined,
+	alive: boolean,
+	file?: string,
+): "open" | "reuse" | "replace" {
 	if (!current) return "open";
-	return alive ? "reuse" : "replace";
+	if (!alive) return "replace";
+	if (file !== undefined && current.file !== undefined && current.file !== file) return "replace";
+	return "reuse";
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { aliveCommand, closeCommand, detectHost, paneIdFrom, reopenDecision, splitCommand } from "./hosts.ts";
+import { aliveCommand, closeCommand, detectHost, paneIdFrom, reopenDecision, runInPane, splitCommand } from "./hosts.ts";
 
 describe("detectHost", () => {
   it("prefers herdr, which strips kitty's variables", () => {
@@ -39,7 +39,7 @@ describe("splitCommand", () => {
     expect(cmd).toContain("right");
     expect(cmd).toContain("--no-focus");
     expect(cmd[cmd.indexOf("--ratio") + 1]).toBe("0.62");
-    expect(cmd.slice(-argv.length)).toEqual(argv);
+    expect(cmd).not.toContain("--file");
   });
 
   it("launches kitty after the source window, keeping focus", () => {
@@ -103,5 +103,42 @@ describe("paneIdFrom", () => {
   it("returns undefined for nonsense", () => {
     expect(paneIdFrom(herdr, "error")).toBeUndefined();
     expect(paneIdFrom(kitty, "not a number")).toBeUndefined();
+  });
+});
+
+describe("runInPane", () => {
+  it("quotes the argv it types into a herdr pane", () => {
+    expect(runInPane({ kind: "herdr", pane: "w5:p1" }, "w5:p9", ["bun", "/p/pane", "--file", "/a b.md"])).toEqual([
+      "herdr",
+      "pane",
+      "run",
+      "w5:p9",
+      " exec bun /p/pane --file '/a b.md'",
+    ]);
+  });
+});
+
+describe("tmux focus and target", () => {
+  const tmux = { kind: "tmux", pane: "%3" } as const;
+  const argv = ["bun", "bin/pane", "--file", "/tmp/a.md"];
+
+  it("never steals focus and targets the agent's pane", () => {
+    const cmd = splitCommand(tmux, { cwd: "/repo", argv });
+    expect(cmd).toContain("-d");
+    expect(cmd[cmd.indexOf("-t") + 1]).toBe("%3");
+  });
+
+  it("stacks vertically under an existing pane", () => {
+    const cmd = splitCommand(tmux, { cwd: "/repo", argv, belowPaneId: "%9" });
+    expect(cmd[cmd.indexOf("-t") + 1]).toBe("%9");
+    expect(cmd).toContain("-v");
+    expect(cmd).not.toContain("-l");
+  });
+});
+
+describe("reopenDecision across files", () => {
+  it("replaces a live pane that shows a different file", () => {
+    expect(reopenDecision({ id: "p", file: "/a.md" }, true, "/a.md")).toBe("reuse");
+    expect(reopenDecision({ id: "p", file: "/a.md" }, true, "/b.md")).toBe("replace");
   });
 });

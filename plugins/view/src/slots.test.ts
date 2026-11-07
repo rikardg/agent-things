@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { parseViewArgs, shouldOpen, slotFor } from "./slots.ts";
+import { fileWritePath, isTodoMutation, parseViewArgs, resolveViewCommand, shouldOpen, slotFor } from "./slots.ts";
 
 const options = { todoRoot: "/root/todo", sessionId: "abc", planDirs: ["/repo/docs/superpowers/plans"] };
 
@@ -35,5 +35,47 @@ describe("parseViewArgs", () => {
   });
   it("treats anything else as a path", () => {
     expect(parseViewArgs("docs/x.md")).toEqual({ kind: "file", file: "docs/x.md" });
+  });
+});
+
+describe("fileWritePath", () => {
+  it("only follows real writes", () => {
+    expect(fileWritePath({ toolName: "write", input: { path: "/p/a.md" }, isError: false })).toBe("/p/a.md");
+    expect(fileWritePath({ toolName: "edit", input: { path: "/p/a.md" }, isError: false })).toBe("/p/a.md");
+    expect(fileWritePath({ toolName: "read", input: { path: "/p/a.md" }, isError: false })).toBeUndefined();
+    expect(fileWritePath({ toolName: "write", input: { path: "/p/a.md" }, isError: true })).toBeUndefined();
+    expect(fileWritePath({ toolName: "write", input: {}, isError: false })).toBeUndefined();
+  });
+});
+
+describe("isTodoMutation", () => {
+  it("ignores reads, failures and listing", () => {
+    expect(isTodoMutation({ toolName: "todo", input: { action: "add" }, isError: false })).toBe(true);
+    expect(isTodoMutation({ toolName: "todo", input: { action: "list" }, isError: false })).toBe(false);
+    expect(isTodoMutation({ toolName: "todo", input: { action: "add" }, isError: true })).toBe(false);
+    expect(isTodoMutation({ toolName: "bash", input: { action: "add" }, isError: false })).toBe(false);
+  });
+});
+
+describe("resolveViewCommand", () => {
+  const files = { todoFile: "/root/todo/abc.md", planFile: "/repo/docs/superpowers/plans/x.md" };
+
+  it("shows what exists and says what does not", () => {
+    expect(resolveViewCommand({ kind: "slot", slot: "todo" }, { ...files, todoExists: true })).toEqual([
+      { slot: "todo", file: files.todoFile },
+    ]);
+    expect(resolveViewCommand({ kind: "slot", slot: "todo" }, { ...files, todoExists: false })).toEqual({
+      message: "no todo list yet",
+    });
+    expect(resolveViewCommand({ kind: "slot", slot: "plan" }, { ...files, planFile: undefined })).toEqual({
+      message: "no plan yet",
+    });
+    expect(resolveViewCommand({ kind: "all" }, { ...files, todoExists: true })).toEqual([
+      { slot: "plan", file: files.planFile },
+      { slot: "todo", file: files.todoFile },
+    ]);
+    expect(resolveViewCommand({ kind: "all" }, { ...files, todoExists: false, planFile: undefined })).toEqual({
+      message: "nothing to show yet",
+    });
   });
 });
