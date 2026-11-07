@@ -98,3 +98,47 @@ export function render(board: Board): string {
 	}
 	return `${lines.join("\n")}\n`;
 }
+
+function clone(board: Board): Board {
+	return structuredClone(board);
+}
+
+function letterId(index: number): string {
+	if (index < 26) return String.fromCharCode(65 + index);
+	const rest = index - 26;
+	return String.fromCharCode(65 + Math.floor(rest / 26)) + String.fromCharCode(65 + (rest % 26));
+}
+
+/** Next free ID in a section: letters for the plain table, prefix + n otherwise. */
+export function nextId(board: Board, prefix: string): string {
+	const items = board.sections.find((s) => s.prefix === prefix)?.items ?? [];
+	if (prefix === "") return letterId(items.length);
+	const highest = items.reduce((max, item) => {
+		const number = Number.parseInt(item.id.slice(prefix.length), 10);
+		return Number.isNaN(number) ? max : Math.max(max, number);
+	}, 0);
+	return `${prefix}${highest + 1}`;
+}
+
+/** Append an item, creating the section when needed. Never mutates `board`. */
+export function addItem(board: Board, text: string, section?: string): Board {
+	const next = clone(board);
+	const prefix = section ?? "";
+	let target = next.sections.find((s) => s.prefix === prefix);
+	if (!target) {
+		target = section ? { prefix, name: section, items: [] } : { prefix, items: [] };
+		next.sections.push(target);
+	}
+	target.items.push({ id: nextId(next, prefix), text, status: "todo" });
+	return next;
+}
+
+/** Change one item's status. Never mutates `board`. */
+export function setStatus(board: Board, id: string, status: Status): Board {
+	if (!STATUSES.has(status)) throw new Error(`unknown status: ${status}`);
+	const next = clone(board);
+	const item = next.sections.flatMap((s) => s.items).find((i) => i.id === id);
+	if (!item) throw new Error(`unknown todo id: ${id}`);
+	item.status = status;
+	return next;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { parse, render } from "./store.ts";
+import { addItem, nextId, parse, render, setStatus } from "./store.ts";
 
 const FIXTURE = `# TODO
 
@@ -65,5 +65,54 @@ describe("render", () => {
 
   it("always starts with a TODO heading", () => {
     expect(render({ sections: [], archived: [] })).toBe("# TODO\n");
+  });
+});
+
+describe("addItem", () => {
+  it("allocates the next free plain letter", () => {
+    const board = addItem(parse(""), "First");
+    expect(board.sections[0].items[0].id).toBe("A");
+    const second = addItem(board, "Second");
+    expect(second.sections[0].items.map((i) => i.id)).toEqual(["A", "B"]);
+  });
+
+  it("does not reuse an id after a drop", () => {
+    const board = setStatus(addItem(addItem(parse(""), "One"), "Two"), "A", "dropped");
+    expect(addItem(board, "Three").sections[0].items.map((i) => i.id)).toEqual(["A", "B", "C"]);
+  });
+
+  it("creates and uses a category", () => {
+    const board = addItem(addItem(parse(""), "Alpha", "D"), "Beta", "D");
+    expect(board.sections[0]).toMatchObject({ prefix: "D", name: "D" });
+    expect(board.sections[0].items.map((i) => i.id)).toEqual(["D1", "D2"]);
+  });
+});
+
+describe("nextId", () => {
+  it("rolls over past Z", () => {
+    const board = {
+      sections: [
+        {
+          prefix: "",
+          items: Array.from({ length: 26 }, (_, i) => ({ id: String.fromCharCode(65 + i), text: "x", status: "todo" as const })),
+        },
+      ],
+      archived: [],
+    };
+    expect(nextId(board, "")).toBe("AA");
+  });
+});
+
+describe("setStatus", () => {
+  it("marks done and back", () => {
+    const board = setStatus(addItem(parse(""), "One"), "A", "done");
+    expect(board.sections[0].items[0].status).toBe("done");
+    expect(setStatus(board, "A", "todo").sections[0].items[0].status).toBe("todo");
+  });
+  it("rejects an unknown id", () => {
+    expect(() => setStatus(parse(""), "Z9", "done")).toThrow();
+  });
+  it("rejects an unknown status", () => {
+    expect(() => setStatus(addItem(parse(""), "One"), "A", "finished" as never)).toThrow();
   });
 });
