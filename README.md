@@ -58,3 +58,27 @@ Not pi-memory's `scratchpad` (a fix-later checklist) and not the
 `scratchpad_path` directory (throwaway files under `/tmp`).
 
 Tests: `cd plugins/todo && bun test`
+
+## `view`
+
+```
+pi install "$PWD/plugins/view"
+```
+
+Shows markdown in a pane beside the conversation, refreshing in place: the
+session TODO list, and the newest plan under `docs/superpowers/plans/`. The
+pane opens itself the first time the list is written, and `/view
+[plan|todo|close|<file>]` opens, closes or points it by hand. It repaints
+within a quarter second, including on a hand edit.
+
+Needs a splitter, detected at runtime: herdr (`HERDR_ENV`), then kitty
+(`KITTY_LISTEN_ON`), then tmux (`TMUX`). Without one it says so once and stays
+out of the way — `/view` still works as a no-op. The split is sized by the
+ported rules from the Claude Code `md-viewer`: the viewer gets about 104
+columns, the agent's side keeps at least 60, and herdr's ratio is measured from
+the real pane width.
+
+Rendering: `mdcat` when installed, else `glow -s dark`, else the raw file.
+`PI_VIEW_DRY_RUN=1` prints the split command instead of running it.
+
+Tests: `cd plugins/view && bun test`
