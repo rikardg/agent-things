@@ -123,3 +123,43 @@ describe("announcement", () => {
     expect(text).toContain("`jj` skill");
   });
 });
+
+describe("review fixes: quoting, heredocs, subshells, flags", () => {
+  it("allows git writes quoted as data", () => {
+    expect(classifyCommand('grep -E "foo|git commit -m" docs/').kind).toBe("allow");
+    expect(classifyCommand('echo "a; git commit -m b"').kind).toBe("allow");
+    expect(classifyCommand(`jj describe -m "subject\n\ngit commit -m x"`).kind).toBe("allow");
+  });
+
+  it("ignores heredoc bodies", () => {
+    const command = "cat <<'EOF' > notes.md\ngit commit -m x\nEOF\n";
+    expect(classifyCommand(command).kind).toBe("allow");
+  });
+
+  it("denies inside a subshell", () => {
+    expect(classifyCommand("(git commit -m x)").kind).toBe("deny");
+    expect(classifyCommand("(cd sub && git stash)").kind).toBe("deny");
+    expect(classifyCommand("echo $(git commit -m x)").kind).toBe("deny");
+  });
+
+  it("denies inside a chained sh -c", () => {
+    expect(classifyCommand('sh -c "git commit -m x && echo ok"').kind).toBe("deny");
+    expect(classifyCommand('bash -c "echo ok && git stash"').kind).toBe("deny");
+  });
+
+  it("sees through global flags before the subcommand", () => {
+    expect(classifyCommand("git -C sub commit -m x").kind).toBe("deny");
+    expect(classifyCommand("git --no-pager commit -m x").kind).toBe("deny");
+    expect(classifyCommand("jj -R . edit qkx").kind).toBe("ask");
+    expect(classifyCommand("git --no-pager log --oneline").kind).toBe("allow");
+  });
+});
+
+describe("review fixes: multi-line quoted description", () => {
+  it("keeps a quoted description containing a newline intact", () => {
+    const command = `jj describe -m "subject
+
+git commit -m x"`;
+    expect(classifyCommand(command).kind).toBe("allow");
+  });
+});

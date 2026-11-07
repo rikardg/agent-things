@@ -14,16 +14,74 @@ export function findJjRoot(start: string): string | null {
 	}
 }
 
-const SEPARATOR = /&&|\|\||;|\||\n/;
 const ENV_ASSIGNMENTS = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/;
 const LEADING_CD = /^cd\s+\S+\s*/;
 const SHELL_C = /\b(?:sh|bash|zsh)\s+-c\s+(['"])([\s\S]*)\1\s*$/;
+const HEREDOC_START = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/;
+
+/**
+ * Drop heredoc bodies, whose contents are data, not commands (`cat <<'EOF'
+ * git commit -m x` must not read as a git write).
+ */
+function stripHeredocs(command: string): string {
+	const lines = command.split("\n");
+	const kept: string[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		kept.push(lines[i]);
+		const delimiter = lines[i].match(HEREDOC_START)?.[2];
+		if (!delimiter) continue;
+		i++;
+		while (i < lines.length && lines[i].trim() !== delimiter) i++;
+	}
+	return kept.join("\n");
+}
+
+/** Split on shell separators that are outside quotes; quoted text is data. */
+function splitTopLevel(command: string): string[] {
+	const parts: string[] = [];
+	let current = "";
+	let quote: '"' | "'" | null = null;
+
+	for (let i = 0; i < command.length; i++) {
+		const char = command[i];
+		if (quote) {
+			current += char;
+			if (char === quote) quote = null;
+			continue;
+		}
+		if (char === '"' || char === "'") {
+			quote = char;
+			current += char;
+			continue;
+		}
+		if (char === "\\" && i + 1 < command.length) {
+			current += char + command[++i];
+			continue;
+		}
+		const next = command[i + 1];
+		if ((char === "&" && next === "&") || (char === "|" && next === "|")) {
+			parts.push(current);
+			current = "";
+			i++;
+			continue;
+		}
+		if (char === "|" || char === ";" || char === "(" || char === ")" || char === "\n") {
+			parts.push(current);
+			current = "";
+			continue;
+		}
+		current += char;
+	}
+
+	parts.push(current);
+	return parts;
+}
 
 /** Split a command line into the individual commands it would run. */
 export function splitCommands(command: string): string[] {
 	const segments: string[] = [];
-	for (const raw of command.split(SEPARATOR)) {
-		let segment = raw.trim().replace(ENV_ASSIGNMENTS, "").replace(LEADING_CD, "").trim();
+	for (const raw of splitTopLevel(stripHeredocs(command))) {
+		const segment = raw.trim().replace(ENV_ASSIGNMENTS, "").replace(LEADING_CD, "").trim();
 		if (!segment) continue;
 		segments.push(segment);
 		const inner = segment.match(SHELL_C)?.[2];
@@ -34,6 +92,7 @@ export function splitCommands(command: string): string[] {
 
 const GIT_WRITES = new Set(["add", "commit", "stash"]);
 const GIT_FETCHES = new Set(["fetch", "pull"]);
+const FLAGS_WITH_ARG = new Set(["-C", "-R", "-c", "--git-dir", "--work-tree", "--repository", "--at-op", "--config"]);
 
 const GIT_WRITE_REASON =
 	"This is a jj checkout: describe `@` with `jj describe -m`, then `jj new` (or `jj commit -m`) to start the next change. `git add`/`git stash` are not used here.";
@@ -44,9 +103,19 @@ const FETCH_REASON =
 const JJ_EDIT_REASON =
 	"`jj edit` checks a change out directly and silently snapshots files that are git-ignored where @ is now but not at the target. Use `jj new <rev>` instead.";
 
+/** Drop global flags between the program and its subcommand (`git -C sub commit`). */
+function pastGlobalFlags(tokens: string[]): string[] {
+	let index = 1;
+	while (index < tokens.length) {
+		const token = tokens[index];
+		if (!token.startsWith("-")) break;
+		index += FLAGS_WITH_ARG.has(token) ? 2 : 1;
+	}
+	return [tokens[0] ?? "", ...tokens.slice(index)];
+}
+
 function classifySegment(segment: string): Decision {
-	const tokens = segment.split(/\s+/);
-	const [program, subcommand = "", third = ""] = tokens;
+	const [program, subcommand = "", third = ""] = pastGlobalFlags(segment.split(/\s+/));
 	if (program === "git") {
 		if (GIT_WRITES.has(subcommand)) return { kind: "deny", reason: GIT_WRITE_REASON };
 		if (GIT_FETCHES.has(subcommand)) return { kind: "ask", reason: FETCH_REASON };
