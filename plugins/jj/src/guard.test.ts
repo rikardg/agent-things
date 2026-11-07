@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classifyCommand, decide, findJjRoot, splitCommands } from "./guard.ts";
+import { announcement } from "./announce.ts";
 
 const mkRepo = (withJj: boolean) => {
   const root = mkdtempSync(join(tmpdir(), "jjguard-"));
@@ -111,5 +112,14 @@ describe("decide", () => {
   });
   it("allows git commit outside a jj repo", () => {
     expect(decide("git commit -m x", gitRepo).kind).toBe("allow");
+  });
+});
+
+describe("announcement", () => {
+  it("says the checkout is jj-managed, that git writes are refused, and names the skill", () => {
+    const text = announcement();
+    expect(text).toContain("jj-managed");
+    expect(text).toContain("refused");
+    expect(text).toContain("`jj` skill");
   });
 });
