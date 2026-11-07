@@ -1,0 +1,49 @@
+import { describe, expect, it } from "bun:test";
+import { parse } from "./store.ts";
+
+const FIXTURE = `# TODO
+
+**D · Development**
+
+| ID | Item | Status | |
+|---|---|---|---|
+| D1 | ~~Add unread dot~~ | done | ✅ |
+| D2 | Handle empty dialog list | active | |
+
+**T · Tests**
+
+| ID | Item | Status | |
+|---|---|---|---|
+| T1 | Snapshot test | todo | |
+
+## Done (archived at renumber)
+
+| Old ID | Item | Status | |
+|---|---|---|---|
+| A1 | ~~Old thing~~ | done | ✅ |
+`;
+
+describe("parse", () => {
+  it("reads sections, items and marks", () => {
+    const board = parse(FIXTURE);
+    expect(board.sections.map((s) => s.prefix)).toEqual(["D", "T"]);
+    expect(board.sections[0].name).toBe("Development");
+    expect(board.sections[0].items[0]).toEqual({ id: "D1", text: "Add unread dot", status: "done" });
+    expect(board.sections[0].items[1].status).toBe("active");
+    expect(board.archived.map((i) => i.id)).toEqual(["A1"]);
+  });
+
+  it("parses a plain single table", () => {
+    const board = parse("# TODO\n\n| ID | Item | Status | |\n|---|---|---|---|\n| A | Wish list | todo | |\n");
+    expect(board.sections).toEqual([{ prefix: "", items: [{ id: "A", text: "Wish list", status: "todo" }] }]);
+  });
+
+  it("returns an empty board for empty input", () => {
+    expect(parse("")).toEqual({ sections: [], archived: [] });
+  });
+
+  it("tolerates a sloppy hand-edited row", () => {
+    const board = parse("| ID | Item | Status | |\n|---|---|---|---|\n| A | Wish list | todo\n\n\n");
+    expect(board.sections[0].items).toEqual([{ id: "A", text: "Wish list", status: "todo" }]);
+  });
+});
