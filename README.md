@@ -32,3 +32,25 @@ parse passes through. It never fires outside a jj checkout, and it never
 blocks a read-only command.
 
 Tests: `cd plugins/jj && bun test`
+
+## `todo`
+
+```
+pi install "$PWD/plugins/todo"
+```
+
+A `todo` tool for the session list: `add`, `done`, `undo`, `drop`, `list`,
+`renumber`. It owns the file, so IDs stay stable, statuses stay valid, and
+the returned table is rendered rather than retyped. `/todo` opens the list as
+an overlay (`esc` closes, up/down scrolls).
+
+State is plain markdown at `~/.pi/agent/todo/<session-id>.md` unless
+`PI_TODO_DIR` is set — hand-editable, per session, and it survives a restart.
+The `todo` skill ships alongside for harnesses without the tool, and states
+the format and the judgement the tool does not encode (when to show the list,
+never starting the next item unasked, when to renumber).
+
+Not pi-memory's `scratchpad` (a fix-later checklist) and not the
+`scratchpad_path` directory (throwaway files under `/tmp`).
+
+Tests: `cd plugins/todo && bun test`
