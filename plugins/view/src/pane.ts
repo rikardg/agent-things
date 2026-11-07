@@ -1,12 +1,13 @@
-import { spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { POLL_MS, shouldRepaint } from "./loop.ts";
-import { PLACEHOLDER, pickRenderer, renderCommand } from "./render.ts";
+import { PLACEHOLDER } from "./render.ts";
 
 export interface PaneOptions {
 	file: string;
 	once: boolean;
 	columns: number;
+	/** Renders the file straight into the terminal, so the renderer sees a TTY. */
+	paint: (file: string, columns: number) => void;
 	write: (text: string) => void;
 	sleep: (ms: number) => Promise<void>;
 }
@@ -21,23 +22,18 @@ function mtimeOf(file: string): number | undefined {
 	}
 }
 
-function render(file: string, columns: number): string {
-	const renderer = pickRenderer((name) => Bun.which(name) !== null);
-	const [program, ...args] = renderCommand(renderer, file, columns);
-	const out = spawnSync(program, args, { encoding: "utf8" });
-	return out.stdout || out.stderr || "";
-}
-
 /** Render one file into a pane, repainting whenever its mtime changes. */
 export async function runPane(options: PaneOptions): Promise<void> {
-	const { file, once, columns, write, sleep } = options;
+	const { file, once, columns, paint, write, sleep } = options;
 	let previous: number | undefined;
 	let first = true;
 
 	for (;;) {
 		const mtime = mtimeOf(file);
 		if (first || shouldRepaint(previous, mtime)) {
-			write(CLEAR + (mtime === undefined ? `${PLACEHOLDER}\n` : render(file, columns)));
+			write(CLEAR);
+			if (mtime === undefined) write(`${PLACEHOLDER}\n`);
+			else paint(file, columns);
 			previous = mtime;
 			first = false;
 		}

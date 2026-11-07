@@ -91,3 +91,21 @@ export function resolveViewCommand(
 	if (missing.length === 2) return { message: "nothing to show yet" };
 	return { message: missing[0] === "todo" ? "no todo list yet" : "no plan yet" };
 }
+
+export interface WatchState {
+	todoFile: string;
+	todoExists: boolean;
+	/** Set only when the plan slot already has a pane on screen. */
+	planLeaseFile?: string;
+}
+
+/**
+ * What a file-change event should refresh: the todo slot opens itself, but a
+ * plan only ever refreshes a pane the operator already asked for.
+ */
+export function watchRefreshes(state: WatchState): { slot: Slot; file: string }[] {
+	const targets: { slot: Slot; file: string }[] = [];
+	if (state.todoExists) targets.push({ slot: "todo", file: state.todoFile });
+	if (state.planLeaseFile) targets.push({ slot: "plan", file: state.planLeaseFile });
+	return targets;
+}

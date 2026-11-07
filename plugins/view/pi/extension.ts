@@ -23,6 +23,7 @@ import {
 	type Slot,
 	shouldOpen,
 	slotFor,
+	watchRefreshes,
 } from "../src/slots.ts";
 import { agentShare, parsePaneWidth } from "../src/width.ts";
 
@@ -150,9 +151,12 @@ export default function (pi: ExtensionAPI) {
 				watch(dir, () => {
 					clearTimeout(debounce);
 					debounce = setTimeout(() => {
-						if (existsSync(todoFile())) requestShow(ctx, "todo", todoFile());
-						const plan = newestPlan();
-						if (plan) requestShow(ctx, "plan", plan);
+						const targets = watchRefreshes({
+							todoFile: todoFile(),
+							todoExists: existsSync(todoFile()),
+							planLeaseFile: leases.get("plan")?.file,
+						});
+						for (const target of targets) requestShow(ctx, target.slot, target.file);
 					}, DEBOUNCE_MS);
 				}),
 			);

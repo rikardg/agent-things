@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { fileWritePath, isTodoMutation, parseViewArgs, resolveViewCommand, shouldOpen, slotFor } from "./slots.ts";
+import { fileWritePath, isTodoMutation, parseViewArgs, resolveViewCommand, shouldOpen, slotFor, watchRefreshes } from "./slots.ts";
 
 const options = { todoRoot: "/root/todo", sessionId: "abc", planDirs: ["/repo/docs/superpowers/plans"] };
 
@@ -77,5 +77,20 @@ describe("resolveViewCommand", () => {
     expect(resolveViewCommand({ kind: "all" }, { ...files, todoExists: false, planFile: undefined })).toEqual({
       message: "nothing to show yet",
     });
+  });
+});
+
+describe("watchRefreshes", () => {
+  const todo = "/root/todo/abc.md";
+
+  it("opens the todo slot but never the plan slot on its own", () => {
+    expect(watchRefreshes({ todoFile: todo, todoExists: true })).toEqual([{ slot: "todo", file: todo }]);
+    expect(watchRefreshes({ todoFile: todo, todoExists: false })).toEqual([]);
+  });
+
+  it("only refreshes a plan that is already on screen", () => {
+    expect(watchRefreshes({ todoFile: todo, todoExists: false, planLeaseFile: "/repo/docs/plans/x.md" })).toEqual([
+      { slot: "plan", file: "/repo/docs/plans/x.md" },
+    ]);
   });
 });

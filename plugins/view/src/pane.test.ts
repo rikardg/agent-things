@@ -16,18 +16,27 @@ describe("parsePaneArgs", () => {
 });
 
 describe("runPane once", () => {
-  it("prints the file through the renderer", async () => {
+  it("paints the file through the renderer, into the terminal itself", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pane-"));
     const file = join(dir, "todo.md");
     writeFileSync(file, "# TODO\n\n| ID | Item | Status | |\n|---|---|---|---|\n| A | One | todo | |\n");
-    const out: string[] = [];
-    await runPane({ file, once: true, columns: 60, write: (text) => out.push(text), sleep: async () => {} });
-    expect(out.join("")).toContain("One");
+    const painted: [string, number][] = [];
+    await runPane({ file, once: true, columns: 60, paint: (f, c) => painted.push([f, c]), write: () => {}, sleep: async () => {} });
+    expect(painted).toEqual([[file, 60]]);
   });
 
-  it("says so when the file is missing", async () => {
+  it("says so when the file is missing, without painting", async () => {
     const out: string[] = [];
-    await runPane({ file: "/tmp/definitely-not-here.md", once: true, columns: 60, write: (text) => out.push(text), sleep: async () => {} });
+    const painted: string[] = [];
+    await runPane({
+      file: "/tmp/definitely-not-here.md",
+      once: true,
+      columns: 60,
+      paint: (f) => painted.push(f),
+      write: (text) => out.push(text),
+      sleep: async () => {},
+    });
+    expect(painted).toEqual([]);
     expect(out.join("")).toContain("no TODO list yet");
   });
 });

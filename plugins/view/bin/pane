@@ -1,14 +1,25 @@
 #!/usr/bin/env bun
+import { spawnSync } from "node:child_process";
 import { parsePaneArgs, runPane } from "../src/pane.ts";
+import { pickRenderer, renderCommand } from "../src/render.ts";
 import { renderColumns } from "../src/width.ts";
 
 const { file, once } = parsePaneArgs(process.argv.slice(2));
 const columns = renderColumns(process.stdout.columns ?? 80);
 
+// The renderer must write to the terminal itself: captured output is a pipe,
+// and mdcat/glow drop every style when stdout is not a TTY.
+const paint = (target: string, width: number) => {
+	const renderer = pickRenderer((name) => Bun.which(name) !== null);
+	const [program, ...args] = renderCommand(renderer, target, width);
+	spawnSync(program, args, { stdio: ["ignore", "inherit", "inherit"] });
+};
+
 await runPane({
 	file,
 	once,
 	columns,
+	paint,
 	write: (text) => process.stdout.write(text),
 	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 });
