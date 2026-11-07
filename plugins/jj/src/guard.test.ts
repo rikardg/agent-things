@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findJjRoot } from "./guard.ts";
+import { classifyCommand, findJjRoot, splitCommands } from "./guard.ts";
 
 const mkRepo = (withJj: boolean) => {
   const root = mkdtempSync(join(tmpdir(), "jjguard-"));
@@ -28,4 +28,53 @@ describe("findJjRoot", () => {
     mkdirSync(join(root, ".git"));
     expect(findJjRoot(root)).toBeNull();
   });
+});
+
+describe("splitCommands", () => {
+  it("splits chains and strips cd", () => {
+    expect(splitCommands("cd sub && git commit -m x")).toEqual(["git commit -m x"]);
+    expect(splitCommands("jj st; git add -A | cat")).toEqual(["jj st", "git add -A", "cat"]);
+  });
+
+  it("unwraps sh -c", () => {
+    expect(splitCommands(`sh -c "git commit -m x"`)).toContain("git commit -m x");
+  });
+});
+
+describe("classifyCommand deny", () => {
+  const denied = [
+    "git add -A",
+    "git commit -m x",
+    "git commit --amend --no-edit",
+    "git stash",
+    "cd sub && git commit -m x",
+    `bash -c 'git commit -m x'`,
+  ];
+  for (const command of denied) {
+    it(`denies ${command}`, () => {
+      expect(classifyCommand(command).kind).toBe("deny");
+    });
+  }
+
+  it("wins over an earlier allow", () => {
+    expect(classifyCommand("jj st && git commit -m x").kind).toBe("deny");
+  });
+});
+
+describe("classifyCommand allow", () => {
+  const allowed = [
+    "git log --oneline",
+    "git diff HEAD~1",
+    "git show ovv",
+    "git status",
+    "grep -rn 'git commit' docs/",
+    "echo git commit",
+    "jj status",
+    "ls",
+  ];
+  for (const command of allowed) {
+    it(`allows ${command}`, () => {
+      expect(classifyCommand(command).kind).toBe("allow");
+    });
+  }
 });
