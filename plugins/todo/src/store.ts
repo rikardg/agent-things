@@ -74,3 +74,27 @@ export function parse(markdown: string): Board {
 
 	return board;
 }
+
+const MARKS: Partial<Record<Status, string>> = { done: "✅", dropped: "☁️" };
+
+function row(item: Item): string {
+	const mark = MARKS[item.status] ?? "";
+	const text = MARKS[item.status] ? `~~${item.text}~~` : item.text;
+	return `| ${item.id} | ${text} | ${item.status} |${mark ? ` ${mark} ` : " "}|`;
+}
+
+const TABLE_HEAD = ["| ID | Item | Status | |", "|---|---|---|---|"];
+
+export function render(board: Board): string {
+	const lines = ["# TODO"];
+	for (const section of board.sections) {
+		lines.push("");
+		if (section.name) lines.push(`**${section.prefix} · ${section.name}**`, "");
+		lines.push(...TABLE_HEAD, ...section.items.map(row));
+	}
+	if (board.archived.length > 0) {
+		lines.push("", "## Done (archived at renumber)", "", "| Old ID | Item | Status | |", "|---|---|---|---|");
+		lines.push(...board.archived.map(row));
+	}
+	return `${lines.join("\n")}\n`;
+}

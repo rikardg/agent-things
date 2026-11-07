@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { parse } from "./store.ts";
+import { parse, render } from "./store.ts";
 
 const FIXTURE = `# TODO
 
@@ -45,5 +45,25 @@ describe("parse", () => {
   it("tolerates a sloppy hand-edited row", () => {
     const board = parse("| ID | Item | Status | |\n|---|---|---|---|\n| A | Wish list | todo\n\n\n");
     expect(board.sections[0].items).toEqual([{ id: "A", text: "Wish list", status: "todo" }]);
+  });
+});
+
+describe("render", () => {
+  it("round-trips a fixture", () => {
+    expect(render(parse(FIXTURE))).toBe(FIXTURE);
+  });
+
+  it("marks and strikes done and dropped, and nothing else", () => {
+    const board = parse(
+      "| ID | Item | Status | |\n|---|---|---|---|\n| A | One | done | |\n| B | Two | dropped | |\n| C | Three | later | |\n",
+    );
+    const out = render(board);
+    expect(out).toContain("| A | ~~One~~ | done | ✅ |");
+    expect(out).toContain("| B | ~~Two~~ | dropped | ☁️ |");
+    expect(out).toContain("| C | Three | later | |");
+  });
+
+  it("always starts with a TODO heading", () => {
+    expect(render({ sections: [], archived: [] })).toBe("# TODO\n");
   });
 });
