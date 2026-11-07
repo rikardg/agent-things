@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classifyCommand, findJjRoot, splitCommands } from "./guard.ts";
+import { classifyCommand, decide, findJjRoot, splitCommands } from "./guard.ts";
 
 const mkRepo = (withJj: boolean) => {
   const root = mkdtempSync(join(tmpdir(), "jjguard-"));
@@ -99,5 +99,17 @@ describe("classifyCommand reasons", () => {
   });
   it("explains the jj edit ask", () => {
     expect(classifyCommand("jj edit qkx")).toMatchObject({ kind: "ask", reason: expect.stringContaining("jj new") });
+  });
+});
+
+describe("decide", () => {
+  const jjRepo = mkRepo(true);
+  const gitRepo = mkRepo(false);
+
+  it("blocks git commit in a jj repo", () => {
+    expect(decide("git commit -m x", jjRepo).kind).toBe("deny");
+  });
+  it("allows git commit outside a jj repo", () => {
+    expect(decide("git commit -m x", gitRepo).kind).toBe("allow");
   });
 });

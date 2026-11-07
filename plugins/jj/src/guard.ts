@@ -68,3 +68,9 @@ export function classifyCommand(command: string): Decision {
 	}
 	return decision;
 }
+
+/** Decide what to do with a command run in `cwd`: nothing outside a jj checkout. */
+export function decide(command: string, cwd: string): Decision {
+	if (findJjRoot(cwd) === null) return { kind: "allow" };
+	return classifyCommand(command);
+}
