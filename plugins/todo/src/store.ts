@@ -142,3 +142,28 @@ export function setStatus(board: Board, id: string, status: Status): Board {
 	item.status = status;
 	return next;
 }
+
+/** Archive done and dropped items, then renumber the open ones per section. */
+export function renumber(board: Board): { board: Board; mapping: string[] } {
+	const next = clone(board);
+	const mapping: string[] = [];
+
+	for (const section of next.sections) {
+		const open: Item[] = [];
+		for (const item of section.items) {
+			if (item.status === "done" || item.status === "dropped") next.archived.push(item);
+			else open.push(item);
+		}
+		section.items = open;
+	}
+
+	for (const section of next.sections) {
+		section.items = section.items.map((item, index) => {
+			const id = section.prefix === "" ? letterId(index) : `${section.prefix}${index + 1}`;
+			if (id !== item.id) mapping.push(`${item.id} → ${id}`);
+			return { ...item, id };
+		});
+	}
+
+	return { board: next, mapping };
+}

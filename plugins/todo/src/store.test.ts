@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { addItem, nextId, parse, render, setStatus } from "./store.ts";
+import { addItem, nextId, parse, renumber, render, setStatus } from "./store.ts";
 
 const FIXTURE = `# TODO
 
@@ -114,5 +114,24 @@ describe("setStatus", () => {
   });
   it("rejects an unknown status", () => {
     expect(() => setStatus(addItem(parse(""), "One"), "A", "finished" as never)).toThrow();
+  });
+});
+
+describe("renumber", () => {
+  it("archives settled items and renumbers the rest", () => {
+    let board = parse("");
+    board = addItem(addItem(addItem(board, "One"), "Two"), "Three");
+    board = setStatus(board, "A", "done");
+    board = setStatus(board, "B", "dropped");
+    const { board: out, mapping } = renumber(board);
+    expect(out.archived.map((i) => i.id)).toEqual(["A", "B"]);
+    expect(out.sections[0].items.map((i) => i.id)).toEqual(["A"]);
+    expect(out.sections[0].items[0].text).toBe("Three");
+    expect(mapping).toEqual(["C → A"]);
+  });
+
+  it("leaves an all-open board alone", () => {
+    const board = addItem(addItem(parse(""), "One"), "Two");
+    expect(renumber(board).mapping).toEqual([]);
   });
 });
