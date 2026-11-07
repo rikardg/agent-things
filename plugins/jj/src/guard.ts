@@ -110,6 +110,39 @@ const GIT_MUTATORS = new Set([
 
 const BRANCH_WRITE_FLAGS = new Set(["-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-f", "--force"]);
 
+/** `git branch` flags that only read; anything else, or a bare name, mutates. */
+const BRANCH_READ_FLAGS = new Set([
+	"-a",
+	"-r",
+	"-v",
+	"-vv",
+	"--all",
+	"--remotes",
+	"--verbose",
+	"--show-current",
+	"--omit-empty",
+	"--no-color",
+	"--column",
+	"--no-column",
+	"-i",
+	"--ignore-case",
+	"-q",
+	"--quiet",
+]);
+
+const BRANCH_READ_FLAGS_WITH_ARG = new Set([
+	"-l",
+	"--list",
+	"--contains",
+	"--no-contains",
+	"--merged",
+	"--no-merged",
+	"--points-at",
+	"--sort",
+	"--format",
+	"--color",
+]);
+
 const STASH_READS = new Set(["list", "show"]);
 const FLAGS_WITH_ARG = new Set(["-C", "-R", "-c", "--git-dir", "--work-tree", "--repository", "--at-op", "--config"]);
 
@@ -149,12 +182,29 @@ function classifySegment(segment: string): Decision {
 
 function classifyGit(subcommand: string, rest: string[]): Decision {
 	if (subcommand === "stash" && STASH_READS.has(rest[0] ?? "")) return { kind: "allow" };
-	if (subcommand === "branch") {
-		return rest.some((flag) => BRANCH_WRITE_FLAGS.has(flag)) ? { kind: "deny", reason: GIT_MUTATOR_REASON } : { kind: "allow" };
-	}
+	if (subcommand === "branch") return classifyBranch(rest);
 	if (GIT_WRITES.has(subcommand)) return { kind: "deny", reason: GIT_WRITE_REASON };
 	if (GIT_MUTATORS.has(subcommand)) return { kind: "deny", reason: GIT_MUTATOR_REASON };
 	if (GIT_FETCHES.has(subcommand)) return { kind: "ask", reason: FETCH_REASON };
+	return { kind: "allow" };
+}
+
+/** Only listings pass: a bare name creates a branch, and every other flag mutates. */
+function classifyBranch(rest: string[]): Decision {
+	for (let index = 0; index < rest.length; index++) {
+		const token = rest[index];
+		const name = token.split("=")[0];
+		if (token.startsWith("-")) {
+			if (BRANCH_WRITE_FLAGS.has(name)) return { kind: "deny", reason: GIT_MUTATOR_REASON };
+			if (BRANCH_READ_FLAGS_WITH_ARG.has(name)) {
+				if (!token.includes("=")) index++;
+				continue;
+			}
+			if (BRANCH_READ_FLAGS.has(token)) continue;
+			return { kind: "deny", reason: GIT_MUTATOR_REASON };
+		}
+		return { kind: "deny", reason: GIT_MUTATOR_REASON };
+	}
 	return { kind: "allow" };
 }
 

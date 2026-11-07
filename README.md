@@ -21,11 +21,11 @@ pi install "$PWD/plugins/jj"
 
 In a jj checkout: `git add`, `git commit`, `git stash`, and the history or
 working-copy mutators (`reset`, `checkout`, `switch`, `restore`, `rebase`,
-`merge`, `cherry-pick`, `revert`, `clean`, `rm`, `mv`, `branch -d/-D/-m/-f`)
+`merge`, `cherry-pick`, `revert`, `clean`, `rm`, `mv`, and every branch change
+(`git branch <name>`, `-d`, `-D`, `-m`, `-c`, `-f`, `--track`)
 are refused with the jj equivalent in the message; `git fetch`, `git pull`,
 `jj git fetch` and `jj edit` ask before running. Reads stay allowed — `git
-log`, `diff`, `show`, `status`, `branch` without a delete flag, `stash
-list`/`show`. Session start announces that the checkout is jj-managed, so no
+log`, `diff`, `show`, `status`, `stash list`/`show`, and `git branch` listings. Session start announces that the checkout is jj-managed, so no
 per-repo file is needed. The `jj` skill carries the
 git-to-jj mapping, describing without an editor, short change-ID prefixes,
 the conflict-resolution workflow, and `jj run`.

@@ -191,7 +191,20 @@ describe("extended mutators", () => {
   it("still allows read-only branch and stash inspection", () => {
     expect(classifyCommand("git branch").kind).toBe("allow");
     expect(classifyCommand("git branch -a").kind).toBe("allow");
+    expect(classifyCommand("git branch -v").kind).toBe("allow");
+    expect(classifyCommand("git branch --show-current").kind).toBe("allow");
+    expect(classifyCommand("git branch --contains abc123").kind).toBe("allow");
+    expect(classifyCommand("git branch --sort=-creatordate").kind).toBe("allow");
+    expect(classifyCommand('git branch --list "feat*"').kind).toBe("allow");
     expect(classifyCommand("git stash list").kind).toBe("allow");
     expect(classifyCommand("git stash show").kind).toBe("allow");
+  });
+
+  it("denies branch creation and renaming", () => {
+    expect(classifyCommand("git branch feature").kind).toBe("deny");
+    expect(classifyCommand("git branch feature main").kind).toBe("deny");
+    expect(classifyCommand("git branch -m old new").kind).toBe("deny");
+    expect(classifyCommand("git branch -f feature main").kind).toBe("deny");
+    expect(classifyCommand("git branch --track feature origin/main").kind).toBe("deny");
   });
 });
