@@ -120,7 +120,14 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		const ratio = host.kind === "herdr" ? agentShare(parsePaneWidth(run(["herdr", "pane", "layout", "--pane", host.pane]).stdout, host.pane)) : undefined;
-		const argv = ["bun", PANE_SCRIPT, "--file", file];
+		// A split-launched pane can start with a trimmed PATH, so hand it an
+		// absolute runtime path rather than a bare `bun`.
+		const bun = run(["/bin/sh", "-c", "command -v bun"]).stdout.trim();
+		if (!bun) {
+			notify(ctx, "bun is not on PATH, so the viewer cannot start");
+			return;
+		}
+		const argv = [bun, PANE_SCRIPT, "--file", file];
 
 		if (process.env.PI_VIEW_DRY_RUN) {
 			console.log(`md-viewer: ${splitCommand(host, { cwd, argv, ratio, belowPaneId }).join(" ")}`);

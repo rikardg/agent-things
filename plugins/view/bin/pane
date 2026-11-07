@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { spawnSync } from "node:child_process";
+import { locateBinary } from "../src/binaries.ts";
 import { parsePaneArgs, runPane } from "../src/pane.ts";
 import { pickRenderer, renderCommand } from "../src/render.ts";
 import { renderColumns } from "../src/width.ts";
@@ -10,9 +11,11 @@ const columns = renderColumns(process.stdout.columns ?? 80);
 // The renderer must write to the terminal itself: captured output is a pipe,
 // and mdcat/glow drop every style when stdout is not a TTY.
 const paint = (target: string, width: number) => {
-	const renderer = pickRenderer((name) => Bun.which(name) !== null);
+	// `locateBinary` covers the trimmed PATH a split-launched pane can inherit.
+	const found = (name: string) => locateBinary(name, [(Bun.which(name) ?? "").replace(/\/[^/]+$/, "")].filter(Boolean)) ?? Bun.which(name) ?? null;
+	const renderer = pickRenderer((name) => found(name) !== null);
 	const [program, ...args] = renderCommand(renderer, target, width);
-	spawnSync(program, args, { stdio: ["ignore", "inherit", "inherit"] });
+	spawnSync(found(program) ?? program, args, { stdio: ["ignore", "inherit", "inherit"] });
 };
 
 await runPane({
