@@ -540,6 +540,13 @@ cmd_init() {
 
 # --- control-plane queries -----------------------------------------------------------------
 
+# The lease file of the workspace around -C <dir> or $PWD.
+cmd_lease_path() {
+  local name
+  name=$(ws_of_path ${WS_CWD:-$PWD}) || die "not in a pool workspace (the control plane has no lease)"
+  print -r -- $WS_LEASES/$name
+}
+
 cmd_primary() { print -r -- $WS_PRIMARY }
 
 cmd_is_primary() {
@@ -740,7 +747,7 @@ main() {
     print -r -- "$EPOCHREALTIME $cmd CLAUDE_PID=${CLAUDE_PID:-} session=${CLAUDE_CODE_SESSION_ID:-} cwd=$PWD" >> $WS_DEBUG_LOG
   (( $# )) && shift
   case $cmd in
-    claim|ls|list|release|hold|held|touch|add|rm|remove|park|primary) need_pool ;;
+    claim|ls|list|release|hold|held|touch|add|rm|remove|park|primary|lease-path) need_pool ;;
   esac
   case $cmd in
     -h|--help|help) usage ;;
@@ -761,6 +768,7 @@ main() {
     hook-subagent-stop) hook_subagent_stop ;;
     hook-session-start) hook_session_start ;;
     hook-guard) hook_guard ;;
+    lease-path) cmd_lease_path ;;
     primary) cmd_primary ;;
     is-primary) cmd_is_primary "$@" ;;
     check) cmd_check "$@" ;;

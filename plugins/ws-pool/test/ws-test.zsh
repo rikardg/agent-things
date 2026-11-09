@@ -337,6 +337,14 @@ mkdir -p $root/t/morot/sub
 check "init from a subdirectory finds the root" 0 "$(jj git init --colocate $root/t/kale >/dev/null 2>&1; mkdir -p $root/t/kale/sub; cd $root/t/kale/sub && $ws init >/dev/null 2>&1; print $?)"
 check "init from a subdirectory writes the base's config" yes $([[ -f $root/t/.ws/kale/config ]] && print yes || print no)
 
+# --- lease-path and the shell function ---
+check "lease-path" "$WS_STATE/leases/repo-2" "$($ws -C $root/t/repo-2/deep lease-path)"
+$ws -C $root/t/repo lease-path >/dev/null 2>&1; check "lease-path refuses control plane" 1 $?
+rm -f $WS_STATE/leases/*(N)
+out=$(zsh -fc "source ${ws:h}/ws.zsh; cd $root/t/repo; ws claim >/dev/null 2>&1; print -r -- \$_WS_LEASE")
+check "ws.zsh claim sets the lease path" yes $([[ $out == $WS_STATE/leases/repo-<-> && -f $out ]] && print yes || print no)
+rm -f $WS_STATE/leases/*(N)
+
 print
 (( fails )) && { print "$fails failed"; exit 1 }
 print "all passed"
