@@ -53,10 +53,21 @@ set_pool() {  # parent base
   done
 }
 
+# Directory d is a jj workspace of the repo whose default workspace is
+# base: its .jj/repo is a file pointing at base's .jj/repo.
+is_workspace_of() {  # d base
+  [[ -f $1/.jj/repo && -d $2/.jj/repo ]] || return 1
+  local target=$(<$1/.jj/repo)
+  [[ $target == /* ]] || target=$1/.jj/$target
+  [[ ${target:A} == ${2:A}/.jj/repo ]]
+}
+
 # Find the pool a path is in and load it. Walking up from the path, a
 # directory <parent>/<n> is the control plane of pool n if
 # <parent>/.ws/<n>/config exists, else a workspace of pool p for the longest
-# prefix p of n before a "-" that has <parent>/.ws/<p>/config.
+# prefix p of n before a "-" that has <parent>/.ws/<p>/config, provided the
+# directory really is a workspace of p's repo (a separate repo that only
+# shares the name prefix, like p-server, is not).
 find_pool() {  # path
   [[ -n $1 ]] || return 1
   local d=$(real_path $1) n parent p
@@ -66,7 +77,9 @@ find_pool() {  # path
     p=$n
     while [[ $p == ?*-* ]]; do
       p=${p%-*}
-      if [[ -f $parent/.ws/$p/config ]]; then set_pool $parent $p; return 0; fi
+      if [[ -f $parent/.ws/$p/config ]] && is_workspace_of $d $parent/$p; then
+        set_pool $parent $p; return 0
+      fi
     done
     d=$parent
   done

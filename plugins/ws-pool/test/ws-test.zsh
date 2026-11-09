@@ -313,7 +313,8 @@ $ws is-primary --path "$root/link/repo/new/file"; check "symlinked new file in p
 
 jj git init --colocate $root/t/my-app >/dev/null 2>&1
 mkdir -p $root/t/.ws/my-app && : > $root/t/.ws/my-app/config
-mkdir -p $root/t/my-app-3 $root/t/my-app-x
+jj -R $root/t/my-app workspace add --name my-app-3 $root/t/my-app-3 >/dev/null 2>&1
+jj -R $root/t/my-app workspace add --name my-app-x $root/t/my-app-x >/dev/null 2>&1
 check "dashed base: control plane" "$root/t/my-app" "$($ws -C $root/t/my-app primary)"
 check "dashed base: numbered" "$root/t/my-app" "$($ws -C $root/t/my-app-3 primary)"
 check "dashed base: labelled" "$root/t/my-app" "$($ws -C $root/t/my-app-x primary)"
@@ -344,6 +345,15 @@ rm -f $WS_STATE/leases/*(N)
 out=$(zsh -fc "source ${ws:h}/ws.zsh; cd $root/t/repo; ws claim >/dev/null 2>&1; print -r -- \$_WS_LEASE")
 check "ws.zsh claim sets the lease path" yes $([[ $out == $WS_STATE/leases/repo-<-> && -f $out ]] && print yes || print no)
 rm -f $WS_STATE/leases/*(N)
+
+# --- a separate repo sharing the pool's name prefix is not in the pool ---
+jj git init --colocate $root/t/repo-server >/dev/null 2>&1
+$ws -C $root/t/repo-server primary >/dev/null 2>&1; check "prefix-named separate repo is not in the pool" 1 $?
+out=$(print -r -- "{\"session_id\":\"ps\",\"name\":\"t\",\"cwd\":\"$root/t/repo-server\"}" | $ws hook-create 2>/dev/null); rc=$?
+check "hook-create from a prefix-named repo leases nothing" "1 " "$rc $out"
+out=$(print -r -- "{\"session_id\":\"ps\",\"cwd\":\"$root/t/repo-server\"}" | $ws hook-check)
+check "hook-check from a prefix-named repo writes no lease" "" "$out$(lease repo-server)"
+(cd $root/t/repo-server && $ws init >/dev/null 2>&1); check "prefix-named repo can be opted in" 0 $?
 
 print
 (( fails )) && { print "$fails failed"; exit 1 }
