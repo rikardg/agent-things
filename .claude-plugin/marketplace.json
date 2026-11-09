@@ -1,0 +1,17 @@
+{
+  "name": "agent-things",
+  "owner": {
+    "name": "Rikard Gillemyr"
+  },
+  "plugins": [
+    {
+      "name": "ws-pool",
+      "source": "./plugins/ws-pool",
+      "description": "Lease jj workspaces from a per-repo pool instead of creating worktrees",
+      "author": {
+        "name": "Rikard Gillemyr"
+      }
+    }
+  ],
+  "description": "General agent tooling: Claude Code plugins beside the pi packages"
+}
