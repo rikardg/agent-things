@@ -355,6 +355,12 @@ out=$(print -r -- "{\"session_id\":\"ps\",\"cwd\":\"$root/t/repo-server\"}" | $w
 check "hook-check from a prefix-named repo writes no lease" "" "$out$(lease repo-server)"
 (cd $root/t/repo-server && $ws init >/dev/null 2>&1); check "prefix-named repo can be opted in" 0 $?
 
+# --- the shell function releases from outside the pool ---
+rm -f $WS_STATE/leases/*(N)
+out=$(zsh -fc "source ${ws:h}/ws.zsh; cd $root/t/repo; ws claim >/dev/null 2>&1; l=\$_WS_LEASE; cd /; ws release >/dev/null 2>&1; print -r -- \$? \$l")
+check "ws.zsh release works after leaving the pool" 0 "${out%% *}"
+check "ws.zsh release removes the lease" no $([[ -e ${out#* } ]] && print yes || print no)
+
 print
 (( fails )) && { print "$fails failed"; exit 1 }
 print "all passed"

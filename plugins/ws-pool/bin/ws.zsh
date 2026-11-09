@@ -19,7 +19,13 @@ ws() {
       cd $dir && jj st
       ;;
     release)
-      __ws_run "$@" && unset _WS_LEASE
+      # The lease names the pool, so this works after cd'ing out of it:
+      # <parent>/.ws/<base>/leases/<name> -> <parent>/<name>.
+      if [[ -n ${_WS_LEASE:-} ]]; then
+        __ws_run -C ${_WS_LEASE:h:h:h:h}/${_WS_LEASE:t} "$@" && unset _WS_LEASE
+      else
+        __ws_run "$@" && unset _WS_LEASE
+      fi
       ;;
     *)
       __ws_run "$@"
