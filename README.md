@@ -1,7 +1,7 @@
 # agent-things
 
 General agent tooling, reusable across work and personal projects: pi-first,
-with room for other harnesses beside the pi adapters.
+with Claude Code plugins beside the pi adapters where a plugin serves both.
 
 Each directory under `plugins/` is a self-contained unit — a skill, the code
 that enforces what the skill advises, and its tests — installable on its own:
@@ -87,3 +87,54 @@ Rendering: `mdcat` when installed, else `glow -s dark`, else the raw file.
 `PI_VIEW_DRY_RUN=1` prints the split command instead of running it.
 
 Tests: `cd plugins/view && bun test`
+
+## `ws-pool`
+
+A pool of jj workspaces that agents lease instead of each creating a
+worktree. A pool belongs to a base checkout, the control plane, where you
+start sessions and do manual work; it is never leased, and agent file edits
+there are denied. Its workspaces are siblings: `morot-1` … `morot-N` are
+handed out automatically, `morot-<label>` only by name.
+
+Opt a repo in once, from its base checkout:
+
+```
+cd ~/source/morot && ws init
+```
+
+That writes `~/source/.ws/morot/config`; leases and the lock live beside it.
+Repos without one are left alone. The config keys:
+
+| key        | default   | meaning                                   |
+|------------|-----------|-------------------------------------------|
+| `base`     | `trunk()` | revision new workspaces start at          |
+| `max_pool` | `6`       | most numbered workspaces the pool grows to |
+| `idle_ttl` | `7200`    | seconds without a heartbeat before a lease is stale |
+
+Claude Code — EnterWorktree leases a workspace, ExitWorktree releases it,
+nothing is ever deleted:
+
+```
+claude plugin marketplace add "$PWD"
+claude plugin install ws-pool@agent-things
+```
+
+pi — the same `EnterWorktree`/`ExitWorktree` tools, with the file tools and
+`bash` following the active workspace:
+
+```
+pi install "$PWD/plugins/ws-pool"
+```
+
+Both drive `plugins/ws-pool/bin/ws` and share its state, so `ws ls` shows
+every holder. For your own shells, source the function from `.zshrc` by
+absolute path:
+
+```
+source <absolute path>/plugins/ws-pool/bin/ws.zsh
+```
+
+Then `ws --help`: `ws claim` takes a workspace and cds into it, `ws release`
+gives it back, `ws add`/`rm`/`park` manage the pool.
+
+Tests: `plugins/ws-pool/test/ws-test.zsh` and `cd plugins/ws-pool && bun test`

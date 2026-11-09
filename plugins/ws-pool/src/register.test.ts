@@ -194,12 +194,5 @@ test("ExitWorktree outside a pool calls nothing", async () => {
 test("EnterWorktree result has no checklist", async () => {
   const { tools } = harness([{ stdout: "/ws/repo-2\n" }]);
   const res = await tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary"));
-  assert.match(res.content[0].text, /jj new <rev>/);
-  assert.doesNotMatch(res.content[0].text, /checklist/);
-});
-
-test("control-plane guidance names no project tools", async () => {
-  const { handlers, messages } = harness([{ stdout: "/primary\n" }, { stdout: "" }]);
-  await (handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "startup" }, c("/primary"));
-  assert.doesNotMatch(messages[0].m.content, /checklist/);
+  assert.equal(res.content[0].text, "/ws/repo-2\nStart your task with `jj new <rev>`.");
 });
