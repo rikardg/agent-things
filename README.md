@@ -116,8 +116,13 @@ nothing is ever deleted:
 
 ```
 claude plugin marketplace add "$PWD"
-claude plugin install ws-pool@agent-things
+cd ~/source/morot && claude plugin install ws-pool@agent-things --scope local
 ```
+
+Install it per base checkout (`--scope local`), not user-wide. Its
+WorktreeCreate hook replaces Claude Code's own worktree creation, so outside a
+pool EnterWorktree, `claude --worktree` and isolated subagents fail with
+"not in a ws pool" instead of making a git worktree.
 
 pi — the same `EnterWorktree`/`ExitWorktree` tools, with the file tools and
 `bash` following the active workspace:
