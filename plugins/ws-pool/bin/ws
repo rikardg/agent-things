@@ -1,0 +1,745 @@
+#!/usr/bin/env -S zsh -f
+# ws: a leased pool of jj workspaces, shared by agents and humans.
+#
+# A pool belongs to a base checkout <parent>/<base>, the user's control
+# plane, and is made of its sibling workspaces <parent>/<base>-<n> (claimed
+# automatically) and <parent>/<base>-<label> (claimed by name only). `ws
+# init` in the base checkout opts a repo in by writing
+# <parent>/.ws/<base>/config; without that file nothing here applies.
+#
+# Leases live in <parent>/.ws/<base>/leases/<workspace>, one file of
+# key=value lines each; the file's mtime is the heartbeat. All lease
+# mutations happen under an flock on <parent>/.ws/<base>/lock, which the
+# kernel releases when the holder exits.
+#
+# Humans use this through the `ws` function in ws.zsh; Claude Code calls the
+# hook-* subcommands through its plugin hooks and pi through its extension.
+#
+# The control plane is never leased. Agents in it are told to move to a pool
+# workspace before changing anything, and their file edits there are denied.
+# Set WS_DEBUG_LOG to a file path to log every invocation.
+
+emulate zsh
+setopt extended_glob
+zmodload zsh/system zsh/datetime zsh/stat
+
+# Set by find_pool.
+typeset -g WS_PARENT= WS_PRIMARY= WS_PREFIX= WS_STATE= WS_LEASES= WS_BASE= WS_MAX_POOL= WS_IDLE_TTL=
+typeset -g WS_CWD=  # -C <dir>: where human and neutral commands look for the pool
+typeset -gA L  # the lease last read by read_lease
+
+die() { print -u2 -- "ws: $*"; exit 1 }
+note() { print -u2 -- "ws: $*" }
+
+# The real path of p, which need not exist yet: the nearest existing
+# ancestor with symlinks resolved, plus the rest.
+real_path() {
+  local p=${1:a} rest=
+  while [[ ! -e $p && $p != / ]]; do rest=/${p:t}$rest; p=${p:h}; done
+  print -r -- ${p:A}$rest
+}
+
+# Load the pool whose files are in <parent>/.ws/<base>.
+set_pool() {  # parent base
+  WS_PARENT=$1 WS_PRIMARY=$1/$2 WS_PREFIX=$2- WS_STATE=$1/.ws/$2
+  WS_LEASES=$WS_STATE/leases WS_BASE='trunk()' WS_MAX_POOL=6 WS_IDLE_TTL=7200
+  local line
+  for line in ${(f)"$(<$WS_STATE/config)"}; do
+    case ${line%%=*} in
+      base) WS_BASE=${line#*=} ;;
+      max_pool) WS_MAX_POOL=${line#*=} ;;
+      idle_ttl) WS_IDLE_TTL=${line#*=} ;;
+    esac
+  done
+}
+
+# Find the pool a path is in and load it. Walking up from the path, a
+# directory <parent>/<n> is the control plane of pool n if
+# <parent>/.ws/<n>/config exists, else a workspace of pool p for the longest
+# prefix p of n before a "-" that has <parent>/.ws/<p>/config.
+find_pool() {  # path
+  [[ -n $1 ]] || return 1
+  local d=$(real_path $1) n parent p
+  while [[ $d != / ]]; do
+    n=${d:t} parent=${d:h}
+    if [[ -f $parent/.ws/$n/config ]]; then set_pool $parent $n; return 0; fi
+    p=$n
+    while [[ $p == ?*-* ]]; do
+      p=${p%-*}
+      if [[ -f $parent/.ws/$p/config ]]; then set_pool $parent $p; return 0; fi
+    done
+    d=$parent
+  done
+  return 1
+}
+
+# Human and neutral commands: the pool around -C <dir> or $PWD.
+need_pool() {
+  find_pool ${WS_CWD:-$PWD} || die "not in a ws pool; run 'ws init' in the base checkout"
+}
+
+usage() {
+  cat <<'EOF'
+usage:
+  ws                    list workspaces: holder, idle time, @
+  ws claim              claim a free pool workspace and cd into it
+  ws claim <n|label>    claim that workspace (asks before taking a live holder's)
+  ws claim <n> --pin    claim without idle expiry (for editor-only use)
+  ws release            release your lease
+  ws add                add the next pool workspace
+  ws rm <n>             remove a workspace (refuses if leased; --force)
+  ws park [n]           update-stale and put @ on a new change on trunk(), in
+                        workspace n (refuses if held; --force) or in every
+                        free and stale pool workspace
+  ws -C <dir> <cmd>     run cmd for the pool around dir instead of $PWD
+  ws --help             this text
+
+Pool workspaces are <base>-<n>; labelled ones (<base>-<label>) are only
+claimed by name. The base checkout is the user's control plane and is never
+claimed. Leases expire when the holder dies or after idle_ttl seconds
+without a heartbeat (unless pinned). Settings: <parent>/.ws/<base>/config
+(base, max_pool, idle_ttl).
+EOF
+}
+
+# --- workspaces --------------------------------------------------------------
+
+ws_dir() { print -r -- $WS_PARENT/$WS_PREFIX$1 }
+
+# Resolve "3", "<base>-3" or "label" to a workspace name.
+ws_name() {
+  local arg=$1
+  [[ $arg == $WS_PREFIX* ]] && arg=${arg#$WS_PREFIX}
+  print -r -- $WS_PREFIX$arg
+}
+
+# Non-default workspaces known to jj, one name per line.
+ws_all() {
+  jj -R $WS_PRIMARY --ignore-working-copy workspace list -T 'name ++ "\n"' |
+    while read -r n; do
+      [[ $n == default ]] || print -r -- $n
+    done
+}
+
+is_pool() { [[ $1 == ${WS_PREFIX}<-> ]] }
+
+ws_pool() {
+  local n
+  local -a pool
+  for n in ${(f)"$(ws_all)"}; do
+    is_pool $n && pool+=($n)
+  done
+  (( $#pool )) && print -r -l -- ${(on)pool}
+  return 0
+}
+
+# The workspace containing a path, if any (by directory naming, no jj call).
+ws_of_path() {
+  local p=$(real_path $1) rest
+  [[ $p == $WS_PARENT/$WS_PREFIX* ]] || return 1
+  rest=${p#$WS_PARENT/}
+  print -r -- ${rest%%/*}
+}
+
+is_primary_path() {
+  local p=$(real_path $1)
+  [[ $p == $WS_PRIMARY || $p == $WS_PRIMARY/* ]]
+}
+
+# --- leases -------------------------------------------------------------------
+
+lock() {
+  mkdir -p $WS_LEASES
+  [[ -e $WS_STATE/lock ]] || : >> $WS_STATE/lock
+  typeset -g WS_LOCK_FD
+  zsystem flock -t 30 -f WS_LOCK_FD $WS_STATE/lock || die "could not lock $WS_STATE/lock"
+}
+
+lease_file() { print -r -- $WS_LEASES/$1 }
+
+pid_start() { LC_ALL=C ps -o lstart= -p $1 2>/dev/null }
+
+read_lease() {
+  L=()
+  local f=$(lease_file $1) line
+  [[ -f $f ]] || return 1
+  for line in ${(f)"$(<$f)"}; do
+    L[${line%%=*}]=${line#*=}
+  done
+  local -a st
+  zstat -A st +mtime $f
+  L[mtime]=$st[1]
+}
+
+# Holder of the lease in L is gone: dead (or reused) PID, or idle too long.
+lease_stale() {
+  [[ -n ${L[pid]:-} ]] || return 0
+  [[ "$(pid_start $L[pid])" == "${L[pidstart]:-}" ]] || return 0
+  [[ ${L[pinned]:-0} == 1 ]] && return 1
+  (( EPOCHSECONDS - L[mtime] > WS_IDLE_TTL ))
+}
+
+# Workspace is free: no lease, or a stale one.
+is_free() { ! read_lease $1 || lease_stale }
+
+write_lease() {  # name kind pid session tname pinned
+  local f=$(lease_file $1)
+  print -r -l -- kind=$2 pid=$3 pidstart="$(pid_start $3)" session=$4 \
+    name=$5 pinned=$6 > $f.tmp.$$
+  mv -f $f.tmp.$$ $f
+}
+
+release() { rm -f $(lease_file $1) }
+
+touch_lease() { touch $(lease_file $1) }
+
+# Lease in L belongs to this holder (session id, or the same live process).
+held_by() {  # session pid
+  [[ -n $1 && ${L[session]:-} == $1 ]] && return 0
+  [[ -n $2 && ${L[pid]:-} == $2 && "$(pid_start $2)" == "${L[pidstart]:-}" ]]
+}
+
+# Find the lease held by session/pid; prints the workspace name.
+find_held() {  # session pid
+  local f
+  for f in $WS_LEASES/*(N.); do
+    read_lease ${f:t} && held_by "$1" "$2" && { print -r -- ${f:t}; return 0 }
+  done
+  return 1
+}
+
+# --- workspace preparation -----------------------------------------------------
+
+prepare() {
+  local dir=$1
+  jj -R $dir workspace update-stale >/dev/null 2>&1 || true
+}
+
+# Add the next pool workspace; caller holds the lock. Prints its name.
+add_ws() {
+  local -a pool=(${(f)"$(ws_pool)"})
+  (( $#pool < WS_MAX_POOL )) || { note "workspace pool is full ($WS_MAX_POOL)"; return 1 }
+  local n=1 p
+  for p in $pool; do (( ${p#$WS_PREFIX} >= n )) && n=$(( ${p#$WS_PREFIX} + 1 )); done
+  local name=$WS_PREFIX$n dir=$(ws_dir $n)
+  [[ ! -e $dir ]] || { note "$dir exists but is not a jj workspace"; return 1 }
+  note "adding workspace $name at $dir (base $WS_BASE)"
+  jj -R $WS_PRIMARY workspace add --name $name -r $WS_BASE $dir >&2 || return 1
+  prepare $dir
+  print -r -- $name
+}
+
+# First free pool workspace, growing the pool if allowed; caller holds lock.
+free_pool_ws() {
+  local n
+  for n in ${(f)"$(ws_pool)"}; do
+    is_free $n && { print -r -- $n; return 0 }
+  done
+  add_ws
+}
+
+# Claim a workspace for session/pid; reuse selects the resume key:
+#   session — a lease already held by session/pid (pi, --continue)
+#   name    — a stale lease whose recorded name matches tname (claude --worktree <name> --resume)
+# Prints the workspace name.
+claim_workspace() {  # session pid tname kind reuse
+  local session=$1 pid=$2 tname=$3 kind=$4 reuse=$5 name f
+  lock
+  case $reuse in
+    session)
+      if name=$(find_held "$session" "$pid"); then
+        write_lease $name "$kind" "$pid" "$session" "$tname" 0
+        prepare $WS_PARENT/$name
+        print -r -- $name
+        return 0
+      fi
+      ;;
+    name)
+      for f in $WS_LEASES/*(N.); do
+        read_lease ${f:t} || continue
+        [[ $L[kind] == agent && -n $tname && $L[name] == $tname ]] || continue
+        if lease_stale; then name=${f:t}; break; fi
+      done
+      if [[ -n $name ]]; then
+        write_lease $name "$kind" "$pid" "$session" "$tname" 0
+        prepare $WS_PARENT/$name
+        print -r -- $name
+        return 0
+      fi
+      ;;
+  esac
+  name=$(free_pool_ws) || return 1
+  write_lease $name "$kind" "$pid" "$session" "$tname" 0
+  prepare $WS_PARENT/$name
+  print -r -- $name
+}
+
+held_workspace() { find_held "$1" "$2" }
+
+release_workspace() {
+  local name
+  lock
+  name=$(find_held "$1" "$2") || return 0
+  release $name
+}
+
+touch_workspace() {
+  local f
+  for f in $WS_LEASES/*(N.); do
+    read_lease ${f:t} && held_by "$1" "$2" && touch_lease ${f:t}
+  done
+  return 0
+}
+
+# --- human commands --------------------------------------------------------------
+
+human_pid() { print -r -- ${WS_HOLDER_PID:-$PPID} }
+
+confirm() {
+  local answer
+  print -n -u2 -- "$1 [y/N] "
+  read -r answer < /dev/tty || return 1
+  [[ $answer == [yY]* ]]
+}
+
+describe_holder() {
+  if [[ $L[kind] == agent || $L[kind] == subagent ]]; then
+    print -r -- "$L[kind] ${L[name]:-?} (session ${L[session]:0:8}, pid $L[pid])"
+  else
+    print -r -- "human (pid $L[pid])"
+  fi
+}
+
+cmd_claim() {
+  local target= pin=0 a
+  for a in "$@"; do
+    case $a in
+      --pin) pin=1 ;;
+      -*) die "unknown option: $a" ;;
+      *) target=$a ;;
+    esac
+  done
+  local pid=$(human_pid) name
+  lock
+  if [[ -z $target ]]; then
+    if name=$(find_held "" $pid); then
+      :
+    else
+      name=$(free_pool_ws) || exit 1
+    fi
+  else
+    [[ $target == default || $target == ${WS_PRIMARY:t} ]] &&
+      die "${WS_PRIMARY:t} is the control plane; it is not claimed"
+    name=$(ws_name $target)
+    [[ -d $WS_PARENT/$name ]] || die "no workspace $name"
+    if read_lease $name && ! lease_stale && ! held_by "" $pid; then
+      confirm "$name is held by $(describe_holder). Take it?" || exit 1
+    fi
+    # One workspace per shell: drop any other lease this shell holds.
+    local other
+    while other=$(find_held "" $pid) && [[ $other != $name ]]; do
+      release $other
+      note "released $other"
+    done
+  fi
+  write_lease $name human $pid "" "" $pin
+  prepare $WS_PARENT/$name
+  print -r -- $WS_PARENT/$name
+}
+
+cmd_release() {
+  local session= pid= a name
+  while (( $# )); do
+    case $1 in
+      --session) session=$2; shift 2 ;;
+      --pid) pid=$2; shift 2 ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+  if [[ -n $session ]]; then release_workspace "$session" "$pid"; return 0; fi
+  pid=$(human_pid)
+  lock
+  name=$(find_held "" $pid) || die "you hold no workspace"
+  release $name
+  note "released $name"
+}
+
+cmd_hold() {
+  local session= pid= tname= a
+  while (( $# )); do
+    case $1 in
+      --session) session=$2; shift 2 ;;
+      --pid) pid=$2; shift 2 ;;
+      --name) tname=$2; shift 2 ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+  [[ -n $session ]] || die "hold requires --session"
+  local name
+  name=$(claim_workspace "$session" "$pid" "$tname" agent session) || exit 1
+  print -r -- $WS_PARENT/$name
+}
+
+cmd_held() {
+  local session= pid= a
+  while (( $# )); do
+    case $1 in
+      --session) session=$2; shift 2 ;;
+      --pid) pid=$2; shift 2 ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+  local name
+  name=$(held_workspace "$session" "$pid") || return 0
+  print -r -- $WS_PARENT/$name
+}
+
+cmd_touch() {
+  local session= pid= a
+  while (( $# )); do
+    case $1 in
+      --session) session=$2; shift 2 ;;
+      --pid) pid=$2; shift 2 ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+  touch_workspace "$session" "$pid"
+}
+
+cmd_ls() {
+  local n dir holder state idle at
+  local -a names=(${(f)"$(ws_all)"})
+  local -a c1=(WORKSPACE) c2=(STATE) c3=(HOLDER) c4=(IDLE) c5=(@)
+  for n in ${WS_PRIMARY:t} $names; do
+    dir=$WS_PARENT/$n
+    if [[ $dir == $WS_PRIMARY ]]; then
+      holder=user idle=- state=control
+    elif read_lease $n; then
+      holder=$(describe_holder)
+      idle="$(( (EPOCHSECONDS - L[mtime]) / 60 ))m"
+      if lease_stale; then state=stale; else state=held; fi
+      [[ $L[pinned] == 1 ]] && state=pinned
+    else
+      holder=- idle=- state=free
+    fi
+    is_pool $n || [[ $state == control ]] || state="$state*"
+    at=$(jj -R $dir --ignore-working-copy log -r @ --no-graph \
+      -T 'if(empty, "empty", change_id.short(8) ++ " " ++ description.first_line())' 2>/dev/null) || at=?
+    c1+=($n) c2+=($state) c3+=($holder) c4+=($idle) c5+=($at)
+  done
+  # Pad each column to its widest cell.
+  local w1=${#${(O@)c1//?/X}[1]} w2=${#${(O@)c2//?/X}[1]} w3=${#${(O@)c3//?/X}[1]}
+  local w4=${#${(O@)c4//?/X}[1]} i
+  for i in {1..$#c1}; do
+    printf "%-${w1}s  %-${w2}s  %-${w3}s  %-${w4}s  %s\n" \
+      $c1[i] $c2[i] $c3[i] $c4[i] $c5[i]
+  done
+  print -- "(* labelled: claimed by name only; control: the user's, never claimed)"
+}
+
+cmd_add() {
+  lock
+  add_ws >/dev/null
+}
+
+cmd_rm() {
+  local target= force=0 a
+  for a in "$@"; do
+    case $a in
+      --force) force=1 ;;
+      -*) die "unknown option: $a" ;;
+      *) target=$a ;;
+    esac
+  done
+  [[ -n $target ]] || die "usage: ws rm <n|label> [--force]"
+  local name=$(ws_name $target) dir
+  dir=$WS_PARENT/$name
+  [[ $name != default && ${${(f)"$(ws_all)"}[(Ie)$name]} -gt 0 ]] || die "no workspace $name"
+  lock
+  if read_lease $name && ! lease_stale; then
+    (( force )) || die "$name is held by $(describe_holder); use --force"
+    note "$name is held by $(describe_holder)"
+  fi
+  if [[ -d $dir ]]; then
+    local at
+    at=$(jj -R $dir log -r @ --no-graph -T 'if(empty, "", change_id.short(12))')
+    if [[ -n $at ]]; then
+      note "$name has non-empty @: change $at (stays in the repo; find it with jj log)"
+      confirm "Remove $name anyway?" || exit 1
+    fi
+  fi
+  jj -R $WS_PRIMARY workspace forget $name
+  rm -rf $dir
+  git -C $WS_PRIMARY worktree prune
+  release $name
+  note "removed $name"
+}
+
+# Bring a workspace up to date and start a fresh change on trunk(). The old
+# @ stays in the repo (or is abandoned by jj if it was empty).
+park_ws() {
+  local name=$1 dir=$WS_PARENT/$1
+  note "parking $name"
+  jj -R $dir workspace update-stale >&2 &&
+    jj -R $dir new 'trunk()' >&2
+}
+
+cmd_park() {
+  local target= force=0 a name rc=0
+  for a in "$@"; do
+    case $a in
+      --force) force=1 ;;
+      -*) die "unknown option: $a" ;;
+      *) target=$a ;;
+    esac
+  done
+  lock
+  if [[ -n $target ]]; then
+    [[ $target == default || $target == ${WS_PRIMARY:t} ]] &&
+      die "${WS_PRIMARY:t} is the control plane; it is not parked"
+    name=$(ws_name $target)
+    [[ ${${(f)"$(ws_all)"}[(Ie)$name]} -gt 0 && -d $WS_PARENT/$name ]] || die "no workspace $name"
+    if read_lease $name && ! lease_stale; then
+      (( force )) || die "$name is held by $(describe_holder); use --force"
+      note "$name is held by $(describe_holder)"
+    fi
+    park_ws $name
+    return
+  fi
+  for name in ${(f)"$(ws_pool)"}; do
+    [[ -d $WS_PARENT/$name ]] && is_free $name || continue
+    park_ws $name || { note "failed to park $name"; rc=1 }
+  done
+  return $rc
+}
+
+# --- control-plane queries -----------------------------------------------------------------
+
+cmd_primary() { print -r -- $WS_PRIMARY }
+
+cmd_is_primary() {
+  local path= a
+  while (( $# )); do
+    case $1 in
+      --path) path=$2; shift 2 ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+  find_pool "$path" && is_primary_path "$path"
+}
+
+# --- workspace check ------------------------------------------------------------------------
+
+# Adopt or report the workspace for a session/pid in cwd. Prints one JSON
+# object (state held/adopted/reassigned) or nothing outside the pool.
+check_workspace() {  # session pid cwd
+  local session=$1 pid=$2 cwd=$3 name state=held msg=
+  name=$(ws_of_path "$cwd") || return 0
+  [[ -d $WS_PARENT/$name ]] || return 0
+  lock
+  if read_lease $name; then
+    if held_by "$session" "$pid"; then
+      if [[ -n $pid && ( $L[session] != $session || $L[pid] != $pid ) ]]; then
+        write_lease $name agent "$pid" "$session" "$L[name]" 0
+      fi
+      touch_lease $name
+    elif ! lease_stale; then
+      state=reassigned
+      msg="Workspace $name (the current working directory) was reassigned to $(describe_holder) while this session was idle. Do not edit or build there. Note the change ID of your work (jj log), call ExitWorktree with action \"keep\" (this only releases; nothing is deleted), then EnterWorktree with a short task name to get a new workspace, and continue there with \`jj new <change>\`."
+    else
+      write_lease $name agent "$pid" "$session" "$L[name]" 0
+      state=adopted
+    fi
+  else
+    write_lease $name agent "$pid" "$session" "" 0
+    state=adopted
+  fi
+  jq -n --arg w $name --arg p $WS_PARENT/$name --arg s $state --arg m "$msg" \
+    '{workspace:$w,path:$p,state:$s} + (if $m=="" then {} else {message:$m} end)'
+}
+
+cmd_check() {
+  local session= pid= cwd= a
+  while (( $# )); do
+    case $1 in
+      --session) session=$2; shift 2 ;;
+      --pid) pid=$2; shift 2 ;;
+      --cwd) cwd=$2; shift 2 ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+  [[ -n $session && -n $cwd ]] || die "check requires --session and --cwd"
+  find_pool "$cwd" || return 0
+  check_workspace "$session" "$pid" "$cwd"
+}
+
+# --- Claude Code hooks ---------------------------------------------------------------
+
+typeset -gA H  # hook input fields
+
+# Keys may be dotted paths into the input, e.g. tool_input.command.
+read_hook() {
+  local json=$(cat) k
+  [[ -n ${WS_DEBUG_LOG:-} ]] && print -r -- "  input: ${json//$'\n'/ }" >> $WS_DEBUG_LOG
+  for k in "$@"; do
+    H[$k]=$(print -r -- $json | jq -r --arg k $k 'getpath($k | split(".")) // ""')
+  done
+}
+
+# The Claude Code process: $CLAUDE_PID, else the nearest `claude` ancestor.
+agent_pid() {
+  [[ -n ${CLAUDE_PID:-} ]] && { print -r -- $CLAUDE_PID; return 0 }
+  local p=$PPID i
+  for i in {1..6}; do
+    [[ $(ps -o comm= -p $p 2>/dev/null) == *claude* ]] && { print -r -- $p; return 0 }
+    p=$(ps -o ppid= -p $p 2>/dev/null) || break
+    p=${p// /}
+    [[ -n $p && $p != 1 ]] || break
+  done
+  print -r -- ""
+}
+
+# WorktreeCreate: claim a workspace for the agent and print its path.
+#
+# Every call gets a workspace of its own, even from a process that already
+# holds one: isolated subagents run inside their parent's process and must
+# not share its workspace.
+hook_create() {
+  read_hook session_id name cwd
+  find_pool "$H[cwd]" ||
+    die "$H[cwd] is not in a ws pool, so there is no workspace to lease; run 'ws init' in the base checkout"
+  local session=$H[session_id] tname=$H[name] pid=$(agent_pid) name
+  # Isolated subagents get worktree names agent-<agent_id>.
+  local kind=agent
+  [[ $tname == agent-a[0-9a-f]## ]] && kind=subagent
+  name=$(claim_workspace "$session" "$pid" "$tname" "$kind" name) ||
+    die "workspace pool is full ($WS_MAX_POOL workspaces, all held); ask the user"
+  print -r -- $WS_PARENT/$name
+}
+
+# WorktreeRemove: release the lease if it is ours. Never deletes anything.
+hook_remove() {
+  read_hook session_id worktree_path
+  find_pool "$H[worktree_path]" || return 0
+  local name
+  name=$(ws_of_path $H[worktree_path]) || return 0
+  lock
+  read_lease $name && held_by "$H[session_id]" "$(agent_pid)" && release $name
+  return 0
+}
+
+# PostToolUse: heartbeat. A subagent's tool calls carry its agent_id and
+# renew only its own lease; the main session's renew the session's agent
+# lease. Must stay fast and silent.
+hook_heartbeat() {
+  read_hook session_id agent_id tool_name cwd
+  find_pool "$H[cwd]" || return 0
+  local f
+  # ExitWorktree ("keep" fires no WorktreeRemove) means the main session has
+  # left its workspace: release it. A lease someone else took is untouched.
+  if [[ $H[tool_name] == ExitWorktree && -z $H[agent_id] ]]; then
+    lock
+    for f in $WS_LEASES/*(N.); do
+      read_lease ${f:t} && [[ $L[kind] == agent ]] &&
+        held_by "$H[session_id]" "" && release ${f:t}
+    done
+    return 0
+  fi
+  for f in $WS_LEASES/*(N.); do
+    read_lease ${f:t} && held_by "$H[session_id]" "" || continue
+    if [[ -n $H[agent_id] ]]; then
+      [[ $L[kind] == subagent && $L[name] == agent-$H[agent_id] ]] && touch $f
+    else
+      [[ $L[kind] == agent ]] && touch $f
+    fi
+  done
+  return 0
+}
+
+# UserPromptSubmit: on waking up, make sure the session still owns its
+# workspace; if someone else took it, tell the agent to move.
+hook_check() {
+  local out
+  read_hook session_id cwd
+  find_pool "$H[cwd]" || return 0
+  out=$(check_workspace "$H[session_id]" "$(agent_pid)" "$H[cwd]")
+  [[ -n $out ]] || return 0
+  [[ $(print -r -- $out | jq -r .state) == reassigned ]] || return 0
+  jq -n --arg m "$(print -r -- $out | jq -r .message)" \
+    '{hookSpecificOutput:{hookEventName:"UserPromptSubmit",additionalContext:$m}}'
+}
+
+# SessionStart: a session started in the primary checkout is told that it
+# is the user's control plane and where to do its work.
+hook_session_start() {
+  read_hook cwd
+  find_pool "$H[cwd]" && is_primary_path $H[cwd] || return 0
+  local msg="This session runs in ${WS_PRIMARY}, the user's control plane: the checkout where they start and gather sessions. It is never leased to agents (\`ws ls\` shows it as \"control\"). Reading files, jj log/show/diff, \`ws ls\` and answering questions are fine here. Before editing files in this repo, building, running tests, or anything that changes its working copy or moves @, call EnterWorktree with a short task name and do that work in the pool workspace it gives you. File edits under ${WS_PRIMARY} are denied. Work in other directories is not affected."
+  jq -n --arg m $msg '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $m}}'
+}
+
+# PreToolUse (Edit, Write, ...): deny file edits in the primary checkout.
+hook_guard() {
+  local json=$(cat) p
+  p=$(print -r -- $json | jq -r '.tool_input.file_path // .tool_input.notebook_path // ""')
+  [[ -n $p ]] && find_pool $p && is_primary_path $p || return 0
+  local msg="$p is in ${WS_PRIMARY}, the user's control plane; agents do not edit there. Call EnterWorktree with a short task name and make the edit in the pool workspace it gives you."
+  jq -n --arg m $msg '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $m}}'
+}
+
+# SubagentStop: release the workspace of an isolated subagent. Claude Code
+# fires no WorktreeRemove for these when the workspace looks dirty to git,
+# which with jj is most of the time.
+hook_subagent_stop() {
+  read_hook session_id agent_id cwd
+  [[ -n $H[agent_id] ]] && find_pool "$H[cwd]" || return 0
+  local f
+  lock
+  for f in $WS_LEASES/*(N.); do
+    read_lease ${f:t} || continue
+    [[ $L[kind] == subagent && $L[name] == agent-$H[agent_id] ]] &&
+      held_by "$H[session_id]" "" && release ${f:t}
+  done
+  return 0
+}
+
+# --- main ---------------------------------------------------------------------------
+
+main() {
+  if [[ ${1:-} == -C ]]; then
+    (( $# >= 2 )) || die "-C needs a directory"
+    WS_CWD=$2; shift 2
+  fi
+  local cmd=${1:-ls}
+  [[ -n ${WS_DEBUG_LOG:-} ]] &&
+    print -r -- "$EPOCHREALTIME $cmd CLAUDE_PID=${CLAUDE_PID:-} session=${CLAUDE_CODE_SESSION_ID:-} cwd=$PWD" >> $WS_DEBUG_LOG
+  (( $# )) && shift
+  case $cmd in
+    claim|ls|list|release|hold|held|touch|add|rm|remove|park|primary) need_pool ;;
+  esac
+  case $cmd in
+    -h|--help|help) usage ;;
+    claim) cmd_claim "$@" ;;
+    ls|list) cmd_ls ;;
+    release) cmd_release "$@" ;;
+    hold) cmd_hold "$@" ;;
+    held) cmd_held "$@" ;;
+    touch) cmd_touch "$@" ;;
+    add) cmd_add ;;
+    rm|remove) cmd_rm "$@" ;;
+    park) cmd_park "$@" ;;
+    hook-create) hook_create ;;
+    hook-remove) hook_remove ;;
+    hook-heartbeat) hook_heartbeat ;;
+    hook-check) hook_check ;;
+    hook-subagent-stop) hook_subagent_stop ;;
+    hook-session-start) hook_session_start ;;
+    hook-guard) hook_guard ;;
+    primary) cmd_primary ;;
+    is-primary) cmd_is_primary "$@" ;;
+    check) cmd_check "$@" ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+main "$@"
