@@ -1,0 +1,173 @@
+import { parseCheck, resolvePath, type RunWs } from "./ws.ts";
+
+export interface FactoryTool {
+  description: string;
+  label: string;
+  parameters: unknown;
+  execute(toolCallId: string, params: any, signal?: AbortSignal, onUpdate?: (r: any) => void, ctx?: unknown): Promise<any>;
+}
+export type ToolFactory = (cwd: string) => FactoryTool;
+export interface WsPoolDeps {
+  runWs: RunWs;
+  tools: Record<"read" | "write" | "edit" | "grep" | "find" | "ls", ToolFactory>;
+  createBashTool: (cwd: string, options: { spawnHook: (c: { command: string; cwd: string; env: Record<string, string | undefined> }) => { command: string; cwd: string; env: Record<string, string | undefined> } }) => FactoryTool;
+  parameters: { enterWorktree: unknown; exitWorktree: unknown };
+  now: () => number;
+}
+
+interface SessionContext {
+  sessionManager: { getSessionId: () => string; getCwd: () => string };
+}
+
+interface ExtensionAPI {
+  registerTool(tool: { name: string; description: string; label: string; parameters: unknown; promptSnippet?: string; promptGuidelines?: string[]; execute: (...args: any[]) => Promise<any> }): void;
+  on(event: string, handler: (...args: any[]) => any): () => void;
+  sendMessage(message: any, options?: any): void;
+  appendEntry(type: string, data: unknown): void;
+}
+
+const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "grep", "find", "ls"] as const;
+
+const ENTER_NOTE = "Start your task with `jj new <rev>`.";
+
+const NO_POOL = "This session is not in a ws pool; run `ws init` in the base checkout to set one up.";
+
+const controlPlaneGuidance = (primary: string) =>
+  `This session runs in ${primary}, the user's control plane: the checkout where you start and gather sessions. It is never leased to agents (\`ws ls\` shows it as "control"). Reading files, jj log/show/diff, \`ws ls\` and answering questions are fine here. Before editing files in this repo, building, running tests, or anything that changes its working copy or moves @, call EnterWorktree with a short task name and do that work in the pool workspace it gives you. File edits under ${primary} are denied. Work in other directories is not affected.`;
+
+const guardReason = (path: string) =>
+  `${path} is in the primary checkout, the user's control plane; agents do not edit there. Call EnterWorktree with a short task name and make the edit in the pool workspace it gives you.`;
+
+const isAtOrUnder = (path: string, parent: string) =>
+  path === parent || path.startsWith(parent.endsWith("/") ? parent : `${parent}/`);
+
+export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
+  let active: string | null = null;
+  let disabled = false;
+  let lastTouch = 0;
+
+  const effectiveCwd = (ctx: SessionContext) => active ?? ctx.sessionManager.getCwd();
+  const checkArgs = (ctx: SessionContext, cwd: string) => ["check", "--session", ctx.sessionManager.getSessionId(), "--pid", String(process.pid), "--cwd", cwd];
+  // Lease commands find the pool from the session's own cwd.
+  const inPool = (ctx: SessionContext, ...args: string[]) => ["-C", ctx.sessionManager.getCwd(), ...args];
+  const leaseArgs = (ctx: SessionContext, command: string) => inPool(ctx, command, "--session", ctx.sessionManager.getSessionId(), "--pid", String(process.pid));
+
+  pi.registerTool({
+    name: "EnterWorktree",
+    description: "Lease a pool workspace and work there",
+    label: "EnterWorktree",
+    promptSnippet: "Lease a pool workspace and work there",
+    promptGuidelines: ["Enter a pool workspace before editing or building in the control plane."],
+    parameters: deps.parameters.enterWorktree,
+    execute: async (_id, params, _signal, _onUpdate, ctx) => {
+      if (disabled) {
+        return { content: [{ type: "text", text: NO_POOL }], details: { error: true }, isError: true };
+      }
+      if (active) {
+        return { content: [{ type: "text", text: `Already working in ${active}` }], details: { workspace: active } };
+      }
+      const args = leaseArgs(ctx as SessionContext, "hold");
+      if (params?.name) args.push("--name", String(params.name));
+      const result = await deps.runWs(args);
+      if (result.code !== 0) {
+        return { content: [{ type: "text", text: "The workspace pool is full; ask the user." }], details: { error: true }, isError: true };
+      }
+      active = result.stdout.trim();
+      pi.appendEntry("ws-pool", { workspace: active });
+      return { content: [{ type: "text", text: `${active}\n${ENTER_NOTE}` }], details: { workspace: active } };
+    },
+  });
+
+  pi.registerTool({
+    name: "ExitWorktree",
+    description: "Release the pool workspace lease",
+    label: "ExitWorktree",
+    promptSnippet: "Release the pool workspace lease",
+    promptGuidelines: ["Release the pool workspace with ExitWorktree when the task is done."],
+    parameters: deps.parameters.exitWorktree,
+    execute: async (_id, _params, _signal, _onUpdate, ctx) => {
+      if (disabled) {
+        return { content: [{ type: "text", text: NO_POOL }], details: { workspace: null } };
+      }
+      await deps.runWs(leaseArgs(ctx as SessionContext, "release"));
+      active = null;
+      pi.appendEntry("ws-pool", { workspace: null });
+      return { content: [{ type: "text", text: "Workspace released; nothing deleted, changes remain in @" }], details: { workspace: null } };
+    },
+  });
+
+  for (const name of BUILTIN_TOOL_NAMES) {
+    const base = deps.tools[name](process.cwd());
+    pi.registerTool({
+      ...base,
+      name,
+      execute: async (toolCallId, params, signal, onUpdate, ctx) => {
+        const cwd = active ?? (ctx as SessionContext).sessionManager.getCwd();
+        const callCtx = ctx ? { ...(ctx as object), cwd } : undefined;
+        return deps.tools[name](cwd).execute(toolCallId, params, signal, onUpdate, callCtx);
+      },
+    });
+  }
+
+  const bash = deps.createBashTool(process.cwd(), {
+    spawnHook: (c) => ({ ...c, cwd: active ?? c.cwd }),
+  });
+  pi.registerTool({
+    ...bash,
+    name: "bash",
+    execute: (toolCallId, params, signal, onUpdate, ctx) => bash.execute(toolCallId, params, signal, onUpdate, ctx),
+  });
+
+  pi.on("session_start", async (_event: unknown, ctx: SessionContext) => {
+    const primaryResult = await deps.runWs(inPool(ctx, "primary"));
+    if (primaryResult.code !== 0) {
+      disabled = true;
+      return;
+    }
+    const primary = primaryResult.stdout.trim();
+    const cwd = ctx.sessionManager.getCwd();
+    if (isAtOrUnder(cwd, primary)) {
+      pi.sendMessage({ customType: "ws-pool-control-plane", content: controlPlaneGuidance(primary), display: true }, { deliverAs: "nextTurn" });
+    }
+    const info = parseCheck((await deps.runWs(checkArgs(ctx, cwd))).stdout);
+    if (!info) return;
+    if (info.state === "reassigned") {
+      pi.sendMessage({ customType: "ws-pool-reassigned", content: info.message ?? "", display: true }, { deliverAs: "nextTurn" });
+      return;
+    }
+    active = info.path;
+  });
+
+  pi.on("before_agent_start", async (_event: unknown, ctx: SessionContext) => {
+    if (disabled) return;
+    const info = parseCheck((await deps.runWs(checkArgs(ctx, effectiveCwd(ctx)))).stdout);
+    if (!info) return;
+    if (info.state === "reassigned") {
+      active = null;
+      return { message: { customType: "ws-pool-reassigned", content: info.message ?? "", display: true } };
+    }
+    active = info.path;
+  });
+
+  pi.on("tool_call", async (event: { toolName: string; input?: { path?: unknown } }, ctx: SessionContext) => {
+    if (disabled) return;
+    const now = deps.now();
+    if (active && now - lastTouch > 60_000) {
+      lastTouch = now;
+      await deps.runWs(leaseArgs(ctx, "touch"));
+    }
+    if (event.toolName !== "write" && event.toolName !== "edit") return;
+    const raw = event.input?.path;
+    if (typeof raw !== "string") return;
+    const path = resolvePath(effectiveCwd(ctx), raw);
+    if ((await deps.runWs(["is-primary", "--path", path])).code === 0) {
+      return { block: true, reason: guardReason(path) };
+    }
+  });
+
+  pi.on("session_shutdown", async (event: { reason: string }, ctx: SessionContext) => {
+    if (disabled || event.reason === "reload" || !active) return;
+    await deps.runWs(leaseArgs(ctx, "release"));
+    active = null;
+  });
+}
