@@ -323,6 +323,20 @@ mkdir -p $root/t/.ws/fresh && print -r -- 'base=@' > $root/t/.ws/fresh/config
 $ws -C $root/t/fresh add >/dev/null 2>&1
 check "empty pool numbers from 1" yes $([[ -d $root/t/fresh-1 ]] && print yes || print no)
 
+# --- init ---
+jj git init --colocate $root/t/morot >/dev/null 2>&1
+(cd $root/t/morot && $ws init >/dev/null 2>&1); check "init succeeds" 0 $?
+check "init writes defaults" "base=trunk() max_pool=6 idle_ttl=7200" "$(print -r -- ${(f)"$(<$root/t/.ws/morot/config)"})"
+(cd $root/t/morot && $ws init >/dev/null 2>&1); check "init refuses twice" 1 $?
+(cd $root/t/repo-2 && $ws init >/dev/null 2>&1); check "init refuses in a pool workspace" 1 $?
+jj -R $root/t/morot workspace add --name side $root/t/side >/dev/null 2>&1
+(cd $root/t/side && $ws init >/dev/null 2>&1); check "init refuses in a non-default workspace" 1 $?
+check "init leaves no config for a non-default ws" no $([[ -e $root/t/.ws/side ]] && print yes || print no)
+mkdir -p $root/t/nojj && (cd $root/t/nojj && $ws init >/dev/null 2>&1); check "init refuses outside jj" 1 $?
+mkdir -p $root/t/morot/sub
+check "init from a subdirectory finds the root" 0 "$(jj git init --colocate $root/t/kale >/dev/null 2>&1; mkdir -p $root/t/kale/sub; cd $root/t/kale/sub && $ws init >/dev/null 2>&1; print $?)"
+check "init from a subdirectory writes the base's config" yes $([[ -f $root/t/.ws/kale/config ]] && print yes || print no)
+
 print
 (( fails )) && { print "$fails failed"; exit 1 }
 print "all passed"

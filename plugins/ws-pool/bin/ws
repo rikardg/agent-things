@@ -82,6 +82,7 @@ usage() {
   cat <<'EOF'
 usage:
   ws                    list workspaces: holder, idle time, @
+  ws init               opt the jj checkout here into a pool (its control plane)
   ws claim              claim a free pool workspace and cd into it
   ws claim <n|label>    claim that workspace (asks before taking a live holder's)
   ws claim <n> --pin    claim without idle expiry (for editor-only use)
@@ -513,6 +514,30 @@ cmd_park() {
   return $rc
 }
 
+# --- opting in ---------------------------------------------------------------------
+
+# Make the checkout around $PWD (or -C) the control plane of a new pool.
+cmd_init() {
+  local root
+  root=$(cd ${WS_CWD:-.} && jj workspace root 2>/dev/null) || die "not in a jj checkout"
+  root=$(real_path $root)
+  find_pool $root && die "$root is already in pool ${WS_PRIMARY:t} ($WS_STATE/config)"
+  # The default workspace holds the repo store; other workspaces point at it.
+  [[ -d $root/.jj/repo ]] ||
+    die "$root is not the repo's default workspace; run ws init in the base checkout"
+  local state=${root:h}/.ws/${root:t}
+  mkdir -p $state
+  print -r -l -- 'base=trunk()' 'max_pool=6' 'idle_ttl=7200' > $state/config
+  set_pool ${root:h} ${root:t}
+  note "wrote $state/config"
+  local -a members=(${(f)"$(ws_all)"})
+  if (( $#members )); then
+    note "pool ${root:t}: ${(j:, :)members}"
+  else
+    note "pool ${root:t} has no workspaces yet; agents add ${root:t}-1 and up as needed"
+  fi
+}
+
 # --- control-plane queries -----------------------------------------------------------------
 
 cmd_primary() { print -r -- $WS_PRIMARY }
@@ -728,6 +753,7 @@ main() {
     add) cmd_add ;;
     rm|remove) cmd_rm "$@" ;;
     park) cmd_park "$@" ;;
+    init) cmd_init ;;
     hook-create) hook_create ;;
     hook-remove) hook_remove ;;
     hook-heartbeat) hook_heartbeat ;;
