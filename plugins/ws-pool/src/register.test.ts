@@ -4,13 +4,13 @@ import { register, type WsPoolDeps } from "./register.ts";
 
 let nowMs = 0;
 
-function harness(responses: Array<{ code?: number; stdout?: string }>) {
+function harness(responses: Array<{ code?: number; stdout?: string; stderr?: string }>) {
   const calls: string[][] = [];
   const tools = new Map<string, any>();
   const handlers = new Map<string, Function[]>();
   const messages: any[] = [];
   const deps: WsPoolDeps = {
-    runWs: async (args) => { calls.push(args); const r = responses.shift() ?? {}; return { code: r.code ?? 0, stdout: r.stdout ?? "", stderr: "" }; },
+    runWs: async (args) => { calls.push(args); const r = responses.shift() ?? {}; return { code: r.code ?? 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }; },
     tools: Object.fromEntries(["read","write","edit","grep","find","ls"].map((n) => [n, (cwd: string) => ({
       description: n, label: n, parameters: {}, execute: async (_id: string, _p: any, _s?: any, _u?: any, ctx?: any) => {
         const at = ctx?.cwd ?? cwd;
@@ -95,14 +95,14 @@ test("tool binding reverts on exit", async () => {
 });
 
 test("session_start sends control-plane guidance when cwd is primary", async () => {
-  const { handlers, messages, calls } = harness([{ stdout: "/primary\n" }, { stdout: "" }]);
+  const { handlers, messages, calls } = harness([{ stdout: "/primary\n" }, { code: 0 }, { stdout: "" }]);
   await (handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "startup" }, c("/primary"));
   assert.deepEqual(calls[0], ["-C", "/primary", "primary"]);
   assert.match(messages[0].m.content, /control plane/);
 });
 
 test("session_start adopts a workspace when check says adopted", async () => {
-  const { handlers, tools } = harness([{ stdout: "/primary\n" }, { stdout: '{"workspace":"repo-2","path":"/ws/repo-2","state":"adopted"}\n' }]);
+  const { handlers, tools } = harness([{ stdout: "/primary\n" }, { code: 1 }, { stdout: '{"workspace":"repo-2","path":"/ws/repo-2","state":"adopted"}\n' }]);
   await (handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "resume" }, c("/ws/repo-2"));
   const res = await tools.get("read").execute("id", { path: "f.ts" }, undefined, undefined, c("/ws/repo-2"));
   assert.match(res.content[0].text, /read:\/ws\/repo-2/);
@@ -115,18 +115,18 @@ test("before_agent_start returns a message when reassigned", async () => {
 });
 
 test("guard blocks an edit whose path is in the primary", async () => {
-  const { handlers } = harness([{ code: 0 }]);
+  const { handlers } = harness([{ code: 0 }, { stdout: "/primary\n" }]);
   const out = await (handlers.get("tool_call")![0] as Function)(
     { type: "tool_call", toolName: "edit", input: { path: "/primary/f.ts" } }, c("/primary"));
   assert.equal(out.block, true);
 });
 
 test("guard blocks a relative edit from the primary", async () => {
-  const { handlers, calls } = harness([{ code: 0 }]);
+  const { handlers, calls } = harness([{ code: 0 }, { stdout: "/primary\n" }]);
   const out = await (handlers.get("tool_call")![0] as Function)(
     { type: "tool_call", toolName: "edit", input: { path: "f.ts" } }, c("/primary"));
   assert.equal(out.block, true);
-  assert.deepEqual(calls.at(-1), ["is-primary", "--path", "/primary/f.ts"]);
+  assert.deepEqual(calls.at(-2), ["is-primary", "--path", "/primary/f.ts"]);
 });
 
 test("guard allows an edit outside the primary", async () => {
@@ -195,4 +195,33 @@ test("EnterWorktree result has no checklist", async () => {
   const { tools } = harness([{ stdout: "/ws/repo-2\n" }]);
   const res = await tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary"));
   assert.equal(res.content[0].text, "/ws/repo-2\nStart your task with `jj new <rev>`.");
+});
+
+test("control-plane guidance asks the core, so a symlinked cwd still matches", async () => {
+  const { handlers, messages, calls } = harness([{ stdout: "/private/primary\n" }, { code: 0 }, { stdout: "" }]);
+  await (handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "startup" }, c("/primary"));
+  assert.deepEqual(calls[1], ["is-primary", "--path", "/primary"]);
+  assert.match(messages[0].m.content, /control plane/);
+});
+
+test("no control-plane guidance in a pool workspace", async () => {
+  const { handlers, messages } = harness([{ stdout: "/primary\n" }, { code: 1 }, { stdout: "" }]);
+  await (handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "startup" }, c("/ws/repo-2"));
+  assert.equal(messages.length, 0);
+});
+
+test("EnterWorktree failure shows the core's error", async () => {
+  const { tools } = harness([{ code: 1, stderr: "ws: could not lock /x/.ws/repo/lock\n" }]);
+  const res = await tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary"));
+  assert.equal(res.isError, true);
+  assert.match(res.content[0].text, /could not lock \/x\/\.ws\/repo\/lock/);
+  assert.doesNotMatch(res.content[0].text, /pool is full/);
+});
+
+test("guard reason matches the Claude hook's wording", async () => {
+  const { handlers, calls } = harness([{ code: 0 }, { stdout: "/primary\n" }]);
+  const out = await (handlers.get("tool_call")![0] as Function)(
+    { type: "tool_call", toolName: "edit", input: { path: "/primary/f.ts" } }, c("/primary"));
+  assert.deepEqual(calls.at(-1), ["-C", "/primary/f.ts", "primary"]);
+  assert.equal(out.reason, "/primary/f.ts is in /primary, the user's control plane; agents do not edit there. Call EnterWorktree with a short task name and make the edit in the pool workspace it gives you.");
 });

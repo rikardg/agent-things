@@ -107,7 +107,7 @@ Repos without one are left alone. The config keys:
 
 | key        | default   | meaning                                   |
 |------------|-----------|-------------------------------------------|
-| `base`     | `trunk()` | revision new workspaces start at          |
+| `base`     | `trunk()` | revision new and parked workspaces start at |
 | `max_pool` | `6`       | most numbered workspaces the pool grows to |
 | `idle_ttl` | `7200`    | seconds without a heartbeat before a lease is stale |
 

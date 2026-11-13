@@ -35,11 +35,9 @@ const NO_POOL = "This session is not in a ws pool; run `ws init` in the base che
 const controlPlaneGuidance = (primary: string) =>
   `This session runs in ${primary}, the user's control plane: the checkout where you start and gather sessions. It is never leased to agents (\`ws ls\` shows it as "control"). Reading files, jj log/show/diff, \`ws ls\` and answering questions are fine here. Before editing files in this repo, building, running tests, or anything that changes its working copy or moves @, call EnterWorktree with a short task name and do that work in the pool workspace it gives you. File edits under ${primary} are denied. Work in other directories is not affected.`;
 
-const guardReason = (path: string) =>
-  `${path} is in the primary checkout, the user's control plane; agents do not edit there. Call EnterWorktree with a short task name and make the edit in the pool workspace it gives you.`;
-
-const isAtOrUnder = (path: string, parent: string) =>
-  path === parent || path.startsWith(parent.endsWith("/") ? parent : `${parent}/`);
+// Same wording as the Claude Code hook (bin/ws hook_guard).
+const guardReason = (path: string, primary: string) =>
+  `${path} is in ${primary}, the user's control plane; agents do not edit there. Call EnterWorktree with a short task name and make the edit in the pool workspace it gives you.`;
 
 export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
   let active: string | null = null;
@@ -70,7 +68,8 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
       if (params?.name) args.push("--name", String(params.name));
       const result = await deps.runWs(args);
       if (result.code !== 0) {
-        return { content: [{ type: "text", text: "The workspace pool is full; ask the user." }], details: { error: true }, isError: true };
+        const reason = result.stderr.trim() || `ws hold exited with code ${result.code}`;
+        return { content: [{ type: "text", text: `Could not lease a workspace: ${reason}\nAsk the user.` }], details: { error: true }, isError: true };
       }
       active = result.stdout.trim();
       pi.appendEntry("ws-pool", { workspace: active });
@@ -126,7 +125,8 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
     }
     const primary = primaryResult.stdout.trim();
     const cwd = ctx.sessionManager.getCwd();
-    if (isAtOrUnder(cwd, primary)) {
+    // The core resolves symlinks; a string compare against its real path would not.
+    if ((await deps.runWs(["is-primary", "--path", cwd])).code === 0) {
       pi.sendMessage({ customType: "ws-pool-control-plane", content: controlPlaneGuidance(primary), display: true }, { deliverAs: "nextTurn" });
     }
     const info = parseCheck((await deps.runWs(checkArgs(ctx, cwd))).stdout);
@@ -161,7 +161,8 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
     if (typeof raw !== "string") return;
     const path = resolvePath(effectiveCwd(ctx), raw);
     if ((await deps.runWs(["is-primary", "--path", path])).code === 0) {
-      return { block: true, reason: guardReason(path) };
+      const primary = (await deps.runWs(["-C", path, "primary"])).stdout.trim() || "the control plane";
+      return { block: true, reason: guardReason(path, primary) };
     }
   });
 
