@@ -1,6 +1,6 @@
 {
   "name": "ws-pool",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Lease jj workspaces from a per-repo pool instead of creating worktrees",
   "author": {
     "name": "Rikard Gillemyr"
