@@ -102,7 +102,7 @@ usage:
   ws release            release your lease
   ws add                add the next pool workspace
   ws rm <n>             remove a workspace (refuses if leased; --force)
-  ws park [n]           update-stale and put @ on a new change on trunk(), in
+  ws park [n]           update-stale and put @ on a new change on the pool's base, in
                         workspace n (refuses if held; --force) or in every
                         free and stale pool workspace
   ws -C <dir> <cmd>     run cmd for the pool around dir instead of $PWD
@@ -489,13 +489,14 @@ cmd_rm() {
   note "removed $name"
 }
 
-# Bring a workspace up to date and start a fresh change on trunk(). The old
-# @ stays in the repo (or is abandoned by jj if it was empty).
+# Bring a workspace up to date and start a fresh change on the pool's base
+# revision (config key base). The old @ stays in the repo (or is abandoned by
+# jj if it was empty).
 park_ws() {
   local name=$1 dir=$WS_PARENT/$1
   note "parking $name"
   jj -R $dir workspace update-stale >&2 &&
-    jj -R $dir new 'trunk()' >&2
+    jj -R $dir new $WS_BASE >&2
 }
 
 cmd_park() {
@@ -622,12 +623,17 @@ cmd_check() {
 
 typeset -gA H  # hook input fields
 
-# Keys may be dotted paths into the input, e.g. tool_input.command.
+# Keys may be dotted paths into the input, e.g. tool_input.command. One jq
+# call reads them all (NUL-separated), since some hooks run on every tool call.
 read_hook() {
-  local json=$(cat) k
+  local json=$(cat) out k i=1
   [[ -n ${WS_DEBUG_LOG:-} ]] && print -r -- "  input: ${json//$'\n'/ }" >> $WS_DEBUG_LOG
+  out=$(print -r -- $json |
+    jq -j '$ARGS.positional[] as $k | (getpath($k | split(".")) // "" | tostring) + "\u0000"' --args "$@")
+  local -a vals=("${(@0)out}")
   for k in "$@"; do
-    H[$k]=$(print -r -- $json | jq -r --arg k $k 'getpath($k | split(".")) // ""')
+    H[$k]=$vals[i]
+    (( i++ ))
   done
 }
 

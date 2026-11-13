@@ -11,10 +11,15 @@
 eval "__ws_run() { WS_HOLDER_PID=\$\$ ${(q):-${${(%):-%x}:A:h}/ws} \"\$@\" }"
 
 ws() {
+  # A leading -C <dir> picks the pool; the subcommand comes after it.
+  local -a pool_opt=()
+  if [[ ${1:-} == -C ]]; then
+    pool_opt=(-C ${2:-}); shift 2
+  fi
   case ${1:-} in
     claim)
       local dir
-      dir=$(__ws_run "$@") || return
+      dir=$(__ws_run $pool_opt "$@") || return
       typeset -g _WS_LEASE=$(__ws_run -C $dir lease-path)
       cd $dir && jj st
       ;;
@@ -24,11 +29,11 @@ ws() {
       if [[ -n ${_WS_LEASE:-} ]]; then
         __ws_run -C ${_WS_LEASE:h:h:h:h}/${_WS_LEASE:t} "$@" && unset _WS_LEASE
       else
-        __ws_run "$@" && unset _WS_LEASE
+        __ws_run $pool_opt "$@" && unset _WS_LEASE
       fi
       ;;
     *)
-      __ws_run "$@"
+      __ws_run $pool_opt "$@"
       ;;
   esac
 }

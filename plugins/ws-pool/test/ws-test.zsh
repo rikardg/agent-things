@@ -17,7 +17,7 @@ WS_PARENT=$root/t
 WS_PRIMARY=$root/t/repo
 WS_STATE=$root/t/.ws/repo   # test-local, used by lease()/field()
 mkdir -p $WS_STATE
-print -r -l -- 'base=@-' 'max_pool=3' 'idle_ttl=60' > $WS_STATE/config
+print -r -l -- 'base=trunk()' 'max_pool=3' 'idle_ttl=60' > $WS_STATE/config
 export JJ_CONFIG=$root/t/jjconfig.toml
 print -r -- '[user]
 name = "ws test"
@@ -193,6 +193,14 @@ check "park all skips held ws" $held_at "$(jj -R $p --ignore-working-copy log -r
 $ws park ${p:t} 2>/dev/null; check "park refuses held" 1 $?
 $ws park ${p:t} --force 2>/dev/null; check "park --force parks held" $trunk "$(parent $p)"
 $ws park repo 2>/dev/null; check "park refuses the control plane" 1 $?
+# park follows the configured base, not a hard-coded trunk()
+jj -R $WS_PRIMARY new main -m other >/dev/null 2>&1 && jj -R $WS_PRIMARY bookmark create other -r @ >/dev/null 2>&1
+other=$(jj -R $WS_PRIMARY log -r other --no-graph -T 'commit_id')
+print -r -l -- 'base=other' 'max_pool=3' 'idle_ttl=60' > $WS_STATE/config
+$ws park ${p:t} --force 2>/dev/null
+check "park moves to the configured base" $other "$(parent $p)"
+print -r -l -- 'base=trunk()' 'max_pool=3' 'idle_ttl=60' > $WS_STATE/config
+$ws --help | grep -q 'trunk()'; check "help does not promise trunk()" 1 $?
 
 $ws ls >/dev/null 2>&1; check "ls runs" 0 $?
 $ws | grep -q WORKSPACE; check "plain ws lists" 0 $?
@@ -360,6 +368,26 @@ rm -f $WS_STATE/leases/*(N)
 out=$(zsh -fc "source ${ws:h}/ws.zsh; cd $root/t/repo; ws claim >/dev/null 2>&1; l=\$_WS_LEASE; cd /; ws release >/dev/null 2>&1; print -r -- \$? \$l")
 check "ws.zsh release works after leaving the pool" 0 "${out%% *}"
 check "ws.zsh release removes the lease" no $([[ -e ${out#* } ]] && print yes || print no)
+
+# --- hooks read their input with one jq call ---
+mkdir -p $root/fakebin
+print -r -l -- '#!/bin/sh' "echo x >> $root/jq.log" "exec $(whence -p jq) \"\$@\"" > $root/fakebin/jq
+chmod +x $root/fakebin/jq
+: > $root/jq.log
+print -r -- "{\"session_id\":\"z\",\"tool_name\":\"Bash\",\"cwd\":\"$root/t/plain\"}" | PATH=$root/fakebin:$PATH $ws hook-heartbeat
+check "heartbeat outside a pool: one jq call" 1 "$(wc -l < $root/jq.log | tr -d ' ')"
+: > $root/jq.log
+print -r -- "{\"session_id\":\"z\",\"agent_id\":\"\",\"tool_name\":\"Bash\",\"cwd\":\"$WS_PRIMARY\"}" | PATH=$root/fakebin:$PATH $ws hook-heartbeat
+check "heartbeat in a pool: one jq call" 1 "$(wc -l < $root/jq.log | tr -d ' ')"
+out=$(print -r -- '{"cwd":"'$WS_PRIMARY'","tool_input":{"file_path":"'$WS_PRIMARY'/a b\nc"}}' | $ws hook-guard)
+check "hook input with spaces and newlines still parsed" deny "$(print -r -- $out | jq -r .hookSpecificOutput.permissionDecision)"
+
+# --- ws.zsh passes a leading -C through and still cds ---
+rm -f $WS_STATE/leases/*(N)
+out=$(zsh -fc "source ${ws:h}/ws.zsh; cd /; ws -C $root/t/repo claim >/dev/null 2>&1; print -r -- \$PWD \$_WS_LEASE")
+check "ws -C <dir> claim cds into the workspace" yes $([[ ${out%% *} == $root/t/repo-<-> ]] && print yes || print no)
+check "ws -C <dir> claim records the lease" yes $([[ ${out#* } == $WS_STATE/leases/repo-<-> ]] && print yes || print no)
+rm -f $WS_STATE/leases/*(N)
 
 print
 (( fails )) && { print "$fails failed"; exit 1 }
