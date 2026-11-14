@@ -125,7 +125,8 @@ pool EnterWorktree, `claude --worktree` and isolated subagents fail with
 "not in a ws pool" instead of making a git worktree.
 
 pi — the same `EnterWorktree`/`ExitWorktree` tools, with the file tools and
-`bash` following the active workspace:
+`bash` following the active workspace. The footer shows `[ws: repo-1]` for
+the workspace the session holds and `[ws: -]` when it holds none:
 
 ```
 pi install "$PWD/plugins/ws-pool"

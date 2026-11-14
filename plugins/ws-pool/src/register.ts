@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { parseCheck, resolvePath, type RunWs } from "./ws.ts";
 
 export interface FactoryTool {
@@ -17,6 +18,10 @@ export interface WsPoolDeps {
 
 interface SessionContext {
   sessionManager: { getSessionId: () => string; getCwd: () => string };
+  ui?: {
+    setStatus(key: string, text: string | undefined): void;
+    theme?: { fg(color: string, text: string): string };
+  };
 }
 
 interface ExtensionAPI {
@@ -27,6 +32,11 @@ interface ExtensionAPI {
 }
 
 const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "grep", "find", "ls"] as const;
+
+// Pi joins extension statuses onto one footer line, sorted by key, and truncates
+// the right end. "agent-ws" sorts before "auto-mode", "subagent-slash" and
+// "usage", so this segment survives on a narrow terminal.
+const STATUS_KEY = "agent-ws";
 
 const ENTER_NOTE = "Start your task with `jj new <rev>`.";
 
@@ -45,6 +55,14 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
   let lastTouch = 0;
 
   const effectiveCwd = (ctx: SessionContext) => active ?? ctx.sessionManager.getCwd();
+  const showStatus = (ctx: SessionContext) => {
+    const theme = ctx.ui?.theme;
+    const paint = (color: string, text: string) => (theme ? theme.fg(color, text) : text);
+    const text = disabled
+      ? undefined
+      : paint("mdCode", active ? `[ws: ${basename(active)}]` : "[ws: -]");
+    ctx.ui?.setStatus(STATUS_KEY, text);
+  };
   const checkArgs = (ctx: SessionContext, cwd: string) => ["check", "--session", ctx.sessionManager.getSessionId(), "--pid", String(process.pid), "--cwd", cwd];
   // Lease commands find the pool from the session's own cwd.
   const inPool = (ctx: SessionContext, ...args: string[]) => ["-C", ctx.sessionManager.getCwd(), ...args];
@@ -73,6 +91,7 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
       }
       active = result.stdout.trim();
       pi.appendEntry("ws-pool", { workspace: active });
+      showStatus(ctx as SessionContext);
       return { content: [{ type: "text", text: `${active}\n${ENTER_NOTE}` }], details: { workspace: active } };
     },
   });
@@ -91,6 +110,7 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
       await deps.runWs(leaseArgs(ctx as SessionContext, "release"));
       active = null;
       pi.appendEntry("ws-pool", { workspace: null });
+      showStatus(ctx as SessionContext);
       return { content: [{ type: "text", text: "Workspace released; nothing deleted, changes remain in @" }], details: { workspace: null } };
     },
   });
@@ -121,6 +141,7 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
     const primaryResult = await deps.runWs(inPool(ctx, "primary"));
     if (primaryResult.code !== 0) {
       disabled = true;
+      showStatus(ctx);
       return;
     }
     const primary = primaryResult.stdout.trim();
@@ -130,12 +151,12 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
       pi.sendMessage({ customType: "ws-pool-control-plane", content: controlPlaneGuidance(primary), display: true }, { deliverAs: "nextTurn" });
     }
     const info = parseCheck((await deps.runWs(checkArgs(ctx, cwd))).stdout);
-    if (!info) return;
-    if (info.state === "reassigned") {
+    if (info?.state === "reassigned") {
       pi.sendMessage({ customType: "ws-pool-reassigned", content: info.message ?? "", display: true }, { deliverAs: "nextTurn" });
-      return;
+    } else if (info) {
+      active = info.path;
     }
-    active = info.path;
+    showStatus(ctx);
   });
 
   pi.on("before_agent_start", async (_event: unknown, ctx: SessionContext) => {
@@ -144,9 +165,11 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
     if (!info) return;
     if (info.state === "reassigned") {
       active = null;
+      showStatus(ctx);
       return { message: { customType: "ws-pool-reassigned", content: info.message ?? "", display: true } };
     }
     active = info.path;
+    showStatus(ctx);
   });
 
   pi.on("tool_call", async (event: { toolName: string; input?: { path?: unknown } }, ctx: SessionContext) => {

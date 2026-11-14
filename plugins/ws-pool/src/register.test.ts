@@ -9,6 +9,8 @@ function harness(responses: Array<{ code?: number; stdout?: string; stderr?: str
   const tools = new Map<string, any>();
   const handlers = new Map<string, Function[]>();
   const messages: any[] = [];
+  const statuses = new Map<string, string | undefined>();
+  const ui = { setStatus: (key: string, text: string | undefined) => statuses.set(key, text) };
   const deps: WsPoolDeps = {
     runWs: async (args) => { calls.push(args); const r = responses.shift() ?? {}; return { code: r.code ?? 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }; },
     tools: Object.fromEntries(["read","write","edit","grep","find","ls"].map((n) => [n, (cwd: string) => ({
@@ -34,10 +36,10 @@ function harness(responses: Array<{ code?: number; stdout?: string; stderr?: str
     appendEntry: () => {},
   };
   register(pi as any, deps);
-  return { calls, tools, handlers, messages };
+  return { calls, tools, handlers, messages, statuses, ui };
 }
 
-const c = (cwd: string, sessionId = "s1") => ({ cwd, sessionManager: { getSessionId: () => sessionId, getCwd: () => cwd } });
+const c = (cwd: string, sessionId = "s1", ui: any = { setStatus: () => {} }) => ({ cwd, ui, sessionManager: { getSessionId: () => sessionId, getCwd: () => cwd } });
 
 test("registers the worktree tools", () => {
   const { tools } = harness([]);
@@ -224,4 +226,59 @@ test("guard reason matches the Claude hook's wording", async () => {
     { type: "tool_call", toolName: "edit", input: { path: "/primary/f.ts" } }, c("/primary"));
   assert.deepEqual(calls.at(-1), ["-C", "/primary/f.ts", "primary"]);
   assert.equal(out.reason, "/primary/f.ts is in /primary, the user's control plane; agents do not edit there. Call EnterWorktree with a short task name and make the edit in the pool workspace it gives you.");
+});
+
+test("status shows the leased workspace", async () => {
+  const h = harness([{ stdout: "/ws/repo-2\n" }]);
+  await h.tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary", "s1", h.ui));
+  assert.deepEqual([...h.statuses.entries()], [["agent-ws", "[ws: repo-2]"]]);
+});
+
+test("status is a dash once the lease is released", async () => {
+  const h = harness([{ stdout: "/ws/repo-2\n" }, {}]);
+  await h.tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary", "s1", h.ui));
+  await h.tools.get("ExitWorktree").execute("id", {}, undefined, undefined, c("/primary", "s1", h.ui));
+  assert.equal(h.statuses.get("agent-ws"), "[ws: -]");
+});
+
+test("status is a dash in the control plane on session start", async () => {
+  const h = harness([{ stdout: "/primary\n" }, { code: 0 }, { stdout: "" }]);
+  await (h.handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "startup" }, c("/primary", "s1", h.ui));
+  assert.equal(h.statuses.get("agent-ws"), "[ws: -]");
+});
+
+test("status adopts the workspace an existing session holds", async () => {
+  const h = harness([{ stdout: "/primary\n" }, { code: 1 }, { stdout: '{"workspace":"repo-2","path":"/ws/repo-2","state":"adopted"}\n' }]);
+  await (h.handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "resume" }, c("/ws/repo-2", "s1", h.ui));
+  assert.equal(h.statuses.get("agent-ws"), "[ws: repo-2]");
+});
+
+test("status follows a reassignment", async () => {
+  const h = harness([{ stdout: "/ws/repo-2\n" }, { stdout: '{"workspace":"repo-3","path":"/ws/repo-3","state":"held"}\n' }]);
+  await h.tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary", "s1", h.ui));
+  await (h.handlers.get("before_agent_start")![0] as Function)({ type: "before_agent_start" }, c("/primary", "s1", h.ui));
+  assert.equal(h.statuses.get("agent-ws"), "[ws: repo-3]");
+});
+
+test("status clears outside a pool", async () => {
+  const h = harness([{ code: 1 }]);
+  await (h.handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "startup" }, c("/elsewhere", "s1", h.ui));
+  assert.equal(h.statuses.get("agent-ws"), undefined);
+});
+
+const themed = (h: ReturnType<typeof harness>) => ({
+  ...h.ui,
+  theme: { fg: (color: string, text: string) => `<${color}>${text}</${color}>` },
+});
+
+test("the workspace segment uses the inline-code colour", async () => {
+  const h = harness([{ stdout: "/ws/repo-2\n" }]);
+  await h.tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary", "s1", themed(h)));
+  assert.equal(h.statuses.get("agent-ws"), "<mdCode>[ws: repo-2]</mdCode>");
+});
+
+test("the unleased dash uses the same colour, with a dash to tell them apart", async () => {
+  const h = harness([{ stdout: "/primary\n" }, { code: 0 }, { stdout: "" }]);
+  await (h.handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "startup" }, c("/primary", "s1", themed(h)));
+  assert.equal(h.statuses.get("agent-ws"), "<mdCode>[ws: -]</mdCode>");
 });
