@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classifyCommand, decide, findJjRoot, splitCommands } from "./guard.ts";
+import { classifyCommand, decide, findJjRoot, splitCommands, splitCommandsWithDirs } from "./guard.ts";
 import { announcement } from "./announce.ts";
 
 const mkRepo = (withJj: boolean) => {
@@ -14,14 +14,14 @@ const mkRepo = (withJj: boolean) => {
 describe("findJjRoot", () => {
   it("finds .jj at the root itself", () => {
     const root = mkRepo(true);
-    expect(findJjRoot(root)).toBe(root);
+    expect(findJjRoot(root)).toBe(realpathSync(root));
   });
 
   it("finds .jj in an ancestor", () => {
     const root = mkRepo(true);
     const deep = join(root, "a", "b");
     mkdirSync(deep, { recursive: true });
-    expect(findJjRoot(deep)).toBe(root);
+    expect(findJjRoot(deep)).toBe(realpathSync(root));
   });
 
   it("returns null for a plain git repo", () => {
@@ -112,6 +112,306 @@ describe("decide", () => {
   });
   it("allows git commit outside a jj repo", () => {
     expect(decide("git commit -m x", gitRepo).kind).toBe("allow");
+  });
+});
+
+describe("decide follows the directory each command runs in", () => {
+  const jjRepo = mkRepo(true);
+  const gitRepo = mkRepo(false);
+
+  it("allows a git write in a plain repo reached by cd from a jj checkout", () => {
+    expect(decide(`cd ${gitRepo} && git add README.md`, jjRepo).kind).toBe("allow");
+  });
+
+  it("denies a git write in a jj checkout reached by cd from a plain repo", () => {
+    expect(decide(`cd ${jjRepo} && git commit -m x`, gitRepo).kind).toBe("deny");
+  });
+
+  it("follows cd inside a subshell", () => {
+    expect(decide(`(cd ${jjRepo} && git commit -m x)`, gitRepo).kind).toBe("deny");
+  });
+
+  it("restores the directory after a subshell", () => {
+    expect(decide(`(cd ${gitRepo} && true); git add README.md`, jjRepo).kind).toBe("deny");
+  });
+
+  it("resolves a relative cd against the directory it runs in", () => {
+    const parent = mkdtempSync(join(tmpdir(), "jjguard-relative-"));
+    mkdirSync(join(parent, "plain"));
+    mkdirSync(join(parent, "work", ".jj"), { recursive: true });
+    expect(decide("cd ../plain && git add x", join(parent, "work")).kind).toBe("allow");
+  });
+
+  it("keeps the current directory when the cd target cannot be known", () => {
+    expect(decide("cd /nope-does-not-exist-8fc2 && git add x", jjRepo).kind).toBe("deny");
+    expect(decide("cd $(mktemp -d) && git add x", jjRepo).kind).toBe("deny");
+    expect(decide("cd && git add x", jjRepo).kind).toBe("deny");
+  });
+
+  it("follows cd inside sh -c", () => {
+    expect(decide(`sh -c "cd ${jjRepo} && git commit -m x"`, gitRepo).kind).toBe("deny");
+  });
+
+  it("does not let a cd inside a pipeline leak into the next command", () => {
+    expect(decide(`cd ${gitRepo} | cat; git add x`, jjRepo).kind).toBe("deny");
+  });
+
+  it("still denies a git write after a cd that stays in the jj checkout", () => {
+    const sub = join(jjRepo, "sub");
+    mkdirSync(sub);
+    expect(decide("cd sub && git add x", jjRepo).kind).toBe("deny");
+  });
+});
+
+describe("review: shell shapes that hid a git write", () => {
+  const jjRepo = mkRepo(true);
+  const gitRepo = mkRepo(false);
+  const file = join(gitRepo, "file.txt");
+  writeFileSync(file, "x");
+  const danger = (command: string) => decide(command, jjRepo).kind;
+
+  it("ignores a cd at the end of a pipeline", () => {
+    expect(danger(`true | cd ${gitRepo} && git add x`)).toBe("deny");
+  });
+
+  it("does not follow a cd whose target is a file", () => {
+    expect(danger(`cd ${file}; git add x`)).toBe("deny");
+  });
+
+  it("does not carry a conditional cd past its list", () => {
+    expect(danger(`test -f /nope-8fc2 && cd ${gitRepo}; git add x`)).toBe("deny");
+  });
+
+  it("asks when a cd hides behind a loop keyword", () => {
+    expect(decide(`for x in 1; do cd ${jjRepo}; done && git add x`, gitRepo).kind).toBe("ask");
+  });
+
+  it("judges git -C by the repo it names", () => {
+    expect(danger(`cd /tmp && git -C ${jjRepo} commit -m x`)).toBe("deny");
+    expect(decide(`git -C ${jjRepo} commit -m x`, gitRepo).kind).toBe("deny");
+    expect(decide(`git -C ${gitRepo} commit -m x`, jjRepo).kind).toBe("allow");
+  });
+
+  it("does not let --work-tree alone move the repo", () => {
+    // git still discovers the repo from the directory it runs in.
+    expect(decide(`git --work-tree=${jjRepo} commit -m x`, gitRepo).kind).toBe("allow");
+    expect(decide(`git --work-tree=${gitRepo} commit -m x`, jjRepo).kind).toBe("deny");
+    expect(decide(`git --git-dir=${jjRepo} --work-tree=${gitRepo} commit -m x`, gitRepo).kind).toBe("deny");
+  });
+
+  it("judges jj -R by the repo it names", () => {
+    expect(decide(`jj -R ${jjRepo} edit qkx`, gitRepo).kind).toBe("ask");
+  });
+
+  it("asks when the named repo cannot be resolved", () => {
+    expect(decide("git -C $REPO commit -m x", gitRepo).kind).toBe("ask");
+  });
+
+  it("classifies inside a brace group", () => {
+    expect(danger("{ git commit -m x; }")).toBe("deny");
+  });
+
+  it("splits on a background ampersand", () => {
+    expect(danger("echo hi & git commit -m x")).toBe("deny");
+  });
+
+  it("splits on |&", () => {
+    expect(danger("cat f |& git add x")).toBe("deny");
+  });
+
+  it("walks sh with an option cluster", () => {
+    expect(danger("sh -ec 'git add x'")).toBe("deny");
+  });
+
+  it("walks sh -c past a trailing redirect", () => {
+    expect(danger("bash -lc 'git add x' > out")).toBe("deny");
+  });
+
+  it("treats a heredoc fed to an interpreter as code", () => {
+    expect(danger("bash <<'EOF'\ngit commit -m x\nEOF")).toBe("deny");
+  });
+
+  it("follows cd with flags", () => {
+    expect(decide(`cd -P ${jjRepo} && git add x`, gitRepo).kind).toBe("deny");
+  });
+
+  it("classifies a path-qualified git", () => {
+    expect(danger("/usr/bin/git commit -m x")).toBe("deny");
+  });
+
+  it("looks through privilege wrappers", () => {
+    expect(danger("sudo git commit -m x")).toBe("deny");
+  });
+
+  it("asks when the directory change cannot be read", () => {
+    expect(decide("cd $DIR && git add x", gitRepo).kind).toBe("ask");
+  });
+
+  it("still allows a plain repo reached by cd", () => {
+    expect(danger(`cd ${gitRepo} && git add x`)).toBe("allow");
+  });
+});
+
+describe("review round two: compound shapes and wrappers", () => {
+  const jjRepo = mkRepo(true);
+  const gitRepo = mkRepo(false);
+  const danger = (command: string) => decide(command, jjRepo).kind;
+
+  it("does not carry a conditional cd past an || exit", () => {
+    expect(danger(`false && cd ${gitRepo} || git add x`)).toBe("deny");
+  });
+
+  it("classifies a write inside an if or loop body", () => {
+    expect(danger("if true; then git add -A; fi")).toBe("deny");
+    expect(danger("for f in *; do git commit -m x; done")).toBe("deny");
+  });
+
+  it("does not trust a cd in a function body", () => {
+    expect(danger(`f() { cd ${gitRepo}; }; git add x`)).toBe("deny");
+  });
+
+  it("does not trust a cd in a case arm", () => {
+    expect(danger(`case x in q) cd ${gitRepo};; esac; git add x`)).toBe("deny");
+  });
+
+  it("keeps a backgrounded cd out of the shell", () => {
+    expect(danger(`cd ${gitRepo} & git add x`)).toBe("deny");
+  });
+
+  it("keeps a brace group inside a pipeline out of the shell", () => {
+    expect(danger(`{ cd ${gitRepo}; } | cat; git add x`)).toBe("deny");
+  });
+
+  it("reads a quoted subcommand", () => {
+    expect(danger('git "add" x')).toBe("deny");
+    expect(danger("git 'commit' -m x")).toBe("deny");
+  });
+
+  it("does not let a git env override hide the repo", () => {
+    expect(decide(`GIT_DIR=${jjRepo} GIT_WORK_TREE=${jjRepo} git add x`, gitRepo).kind).toBe("deny");
+  });
+
+  it("walks an eval payload", () => {
+    expect(danger("eval 'git add x'")).toBe("deny");
+  });
+
+  it("walks a shell option that takes an argument", () => {
+    expect(danger("bash -o pipefail -c 'git add x'")).toBe("deny");
+    expect(danger("/bin/bash -c 'git add x'")).toBe("deny");
+  });
+
+  it("does not swallow the program on a wrapper flag", () => {
+    expect(danger("time -p git commit -m x")).toBe("deny");
+    expect(danger("xargs -r git add")).toBe("deny");
+    expect(danger("xargs -I{} git add {}")).toBe("deny");
+    expect(danger("timeout -s KILL 5 git commit -m x")).toBe("deny");
+  });
+
+  it("judges a wrapper that changes directory by that directory", () => {
+    expect(decide(`env -C ${jjRepo} git commit -m x`, gitRepo).kind).toBe("deny");
+  });
+
+  it("carries uncertainty into a shell payload", () => {
+    expect(decide(`cd $DIR && bash -c 'git add x'`, gitRepo).kind).toBe("ask");
+  });
+
+  it("keeps the deny when the named repo cannot be resolved from a jj checkout", () => {
+    expect(danger("git -C $REPO commit -m x")).toBe("deny");
+  });
+
+  it("does not allow two different named repos", () => {
+    expect(decide(`git --git-dir=${jjRepo} --work-tree=${gitRepo} commit -m x`, gitRepo).kind).not.toBe("allow");
+  });
+
+  it("does not ask after an unconditional cd in a new list", () => {
+    expect(decide(`echo hi; cd ${gitRepo}; git add x`, gitRepo).kind).toBe("allow");
+  });
+
+  it("reads cd with a bare --", () => {
+    expect(danger(`cd -- ${gitRepo} && git add x`)).toBe("allow");
+  });
+
+  it("joins a continued line", () => {
+    expect(danger("git \\\nadd x")).toBe("deny");
+  });
+
+  it("asks about a git write inside find -exec", () => {
+    expect(danger("find . -name '*.md' -exec git add {} \\;")).toBe("ask");
+  });
+
+  it("reads a glued -C", () => {
+    expect(decide(`git -C${jjRepo} commit -m x`, gitRepo).kind).toBe("deny");
+  });
+
+  it("finds a jj repo flag after the subcommand", () => {
+    expect(decide(`jj edit -R ${jjRepo} qkx`, gitRepo).kind).toBe("ask");
+  });
+});
+
+describe("review round three: quoting, braces and wrappers", () => {
+  const jjRepo = mkRepo(true);
+  const gitRepo = mkRepo(false);
+  const danger = (command: string) => decide(command, jjRepo).kind;
+
+  it("walks a backtick substitution", () => {
+    expect(danger("`git add x`")).toBe("deny");
+  });
+
+  it("strips an env assignment whose value is quoted", () => {
+    expect(danger('GIT_AUTHOR_NAME="A B" git commit -m x')).toBe("deny");
+  });
+
+  it("keeps a brace group's cd in the shell", () => {
+    expect(decide(`{ cd ${jjRepo}; }; git add x`, gitRepo).kind).toBe("deny");
+    expect(danger(`{ cd ${gitRepo}; }; git add x`)).toBe("allow");
+  });
+
+  it("classifies a write that also mentions cd", () => {
+    expect(danger("git add cd")).toBe("deny");
+  });
+
+  it("reads GIT_DIR behind a wrapper", () => {
+    expect(decide(`env GIT_DIR=${jjRepo} git add x`, gitRepo).kind).toBe("deny");
+  });
+
+  it("does not mistake an env assignment for a jj call", () => {
+    const parent = mkRepo(false);
+    const jjNamed = join(parent, "jj");
+    mkdirSync(join(jjNamed, ".jj"), { recursive: true });
+    expect(decide(`env GIT_DIR=${jjNamed} git add x`, parent).kind).toBe("deny");
+  });
+
+  it("finds git behind a wrapper flag it does not know", () => {
+    expect(danger("watch -n 5 git add x")).toBe("deny");
+    expect(danger("strace -o log git add x")).toBe("deny");
+    expect(danger("time -o build.log git commit -m x")).toBe("deny");
+  });
+
+  it("asks about a wrapper whose program comes from stdin", () => {
+    expect(danger("echo add | xargs git")).toBe("ask");
+  });
+
+  it("keeps an unquoted heredoc body", () => {
+    expect(danger("cat <<EOF\n$(git add x)\nEOF")).toBe("deny");
+  });
+
+  it("does not read a redirection as the program", () => {
+    expect(danger(">/dev/null git add x")).toBe("deny");
+  });
+
+  it("asks when the program is a variable", () => {
+    expect(danger("$GIT add x")).toBe("ask");
+  });
+});
+
+describe("splitCommandsWithDirs", () => {
+  it("carries the directory and the uncertainty", () => {
+    const plain = mkRepo(false);
+    const jj = mkRepo(true);
+    const known = splitCommandsWithDirs(`cd ${plain} && git add x`, jj);
+    expect(known.map((s) => [s.command, s.cwd, s.uncertain])).toEqual([["git add x", plain, false]]);
+    const unknown = splitCommandsWithDirs("cd $X && git add x", jj);
+    expect(unknown.map((s) => s.uncertain)).toEqual([true]);
   });
 });
 

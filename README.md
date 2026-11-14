@@ -132,6 +132,14 @@ the workspace the session holds and `[ws: -]` when it holds none:
 pi install "$PWD/plugins/ws-pool"
 ```
 
+A lease changes the directory the tools run in, not the session's cwd: while a
+session holds a workspace, `ctx.cwd` still reports the control plane and every
+extension that reasons about paths from `ctx.cwd` alone sees the control plane
+for that whole session. The jj guard is the one extension this does not
+mislead, because a pool's workspaces are siblings of the same base checkout
+and therefore have the same jj-ness; keep the limitation in mind for anything
+else that inspects paths.
+
 Both drive `plugins/ws-pool/bin/ws` and share its state, so `ws ls` shows
 every holder. For your own shells, source the function from `.zshrc` by
 absolute path:

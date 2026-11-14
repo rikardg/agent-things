@@ -1,11 +1,13 @@
-import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 
 export type Decision = { kind: "allow" } | { kind: "deny"; reason: string } | { kind: "ask"; reason: string };
 
-/** Nearest ancestor of `start` (inclusive) that is a jj checkout, or null. */
+/** Nearest ancestor of `start` (inclusive) that is a jj checkout, or null.
+ *  Symlinks are resolved first, so a `cd` through a link still lands in the checkout. */
 export function findJjRoot(start: string): string | null {
-	let dir = resolve(start);
+	let dir = realOrSelf(resolve(start));
 	for (;;) {
 		if (existsSync(join(dir, ".jj"))) return dir;
 		const parent = dirname(dir);
@@ -14,33 +16,70 @@ export function findJjRoot(start: string): string | null {
 	}
 }
 
-const ENV_ASSIGNMENTS = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/;
+function realOrSelf(path: string): string {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
+}
+
+const ENV_ASSIGNMENTS = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S*)\s+)+/;
 const LEADING_CD = /^cd\s+\S+\s*/;
-const SHELL_C = /\b(?:sh|bash|zsh)\s+-c\s+(['"])([\s\S]*)\1\s*$/;
 const HEREDOC_START = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/;
+const INTERPRETERS = new Set([
+	"sh",
+	"bash",
+	"zsh",
+	"dash",
+	"ksh",
+	"ash",
+	"python",
+	"python3",
+	"perl",
+	"ruby",
+	"node",
+	"deno",
+	"bun",
+]);
 
 /**
  * Drop heredoc bodies, whose contents are data, not commands (`cat <<'EOF'
- * git commit -m x` must not read as a git write).
+ * git commit -m x` must not read as a git write). A body is kept when the
+ * delimiter is unquoted (the shell expands it, so it can run commands) or
+ * when the program reading it is an interpreter (it runs it as code).
  */
 function stripHeredocs(command: string): string {
 	const lines = command.split("\n");
 	const kept: string[] = [];
 	for (let i = 0; i < lines.length; i++) {
 		kept.push(lines[i]);
-		const delimiter = lines[i].match(HEREDOC_START)?.[2];
+		const match = lines[i].match(HEREDOC_START);
+		const delimiter = match?.[2];
 		if (!delimiter) continue;
+		const intro = lines[i].slice(0, lines[i].indexOf("<<"));
+		const program = basename(tokenize(intro)[0] ?? "");
+		const bodyIsCode = match?.[1] === "" || INTERPRETERS.has(program);
+		if (bodyIsCode) continue;
 		i++;
 		while (i < lines.length && lines[i].trim() !== delimiter) i++;
 	}
 	return kept.join("\n");
 }
 
-/** Split on shell separators that are outside quotes; quoted text is data. */
-function splitTopLevel(command: string): string[] {
-	const parts: string[] = [];
+/** Split on shell separators that are outside quotes; quoted text is data.
+ *  Each piece keeps the separator that followed it, so the walk can tell a
+ *  subshell opener from a plain chain. */
+interface Part { text: string; sep: string }
+
+function splitTopLevel(command: string): Part[] {
+	const parts: Part[] = [];
 	let current = "";
-	let quote: '"' | "'" | null = null;
+	let quote: string | null = null;
+	const push = (sep: string) => {
+		parts.push({ text: current, sep });
+		current = "";
+	};
 
 	for (let i = 0; i < command.length; i++) {
 		const char = command[i];
@@ -49,7 +88,7 @@ function splitTopLevel(command: string): string[] {
 			if (char === quote) quote = null;
 			continue;
 		}
-		if (char === '"' || char === "'") {
+		if (char === '"' || char === "'" || char === "`") {
 			quote = char;
 			current += char;
 			continue;
@@ -59,33 +98,296 @@ function splitTopLevel(command: string): string[] {
 			continue;
 		}
 		const next = command[i + 1];
-		if ((char === "&" && next === "&") || (char === "|" && next === "|")) {
-			parts.push(current);
-			current = "";
-			i++;
+		if (char === "&") {
+			if (command[i - 1] === ">") {
+				current += char;
+				continue;
+			}
+			if (next === "&") {
+				push("&&");
+				i++;
+				continue;
+			}
+			if (next === ">") {
+				current += char;
+				continue;
+			}
+			push("&");
 			continue;
 		}
-		if (char === "|" || char === ";" || char === "(" || char === ")" || char === "\n") {
-			parts.push(current);
-			current = "";
+		if (char === "|") {
+			if (next === "|") {
+				push("||");
+				i++;
+				continue;
+			}
+			if (next === "&") {
+				push("|");
+				i++;
+				continue;
+			}
+			push("|");
+			continue;
+		}
+		if (char === ";" || char === "(" || char === ")" || char === "{" || char === "}" || char === "\n") {
+			push(char);
 			continue;
 		}
 		current += char;
 	}
 
-	parts.push(current);
+	push("");
 	return parts;
 }
 
 /** Split a command line into the individual commands it would run. */
 export function splitCommands(command: string): string[] {
 	const segments: string[] = [];
-	for (const raw of splitTopLevel(stripHeredocs(command))) {
-		const segment = raw.trim().replace(ENV_ASSIGNMENTS, "").replace(LEADING_CD, "").trim();
+	for (const part of splitTopLevel(stripHeredocs(joinContinuations(command)))) {
+		const segment = part.text.trim().replace(ENV_ASSIGNMENTS, "").replace(LEADING_CD, "").trim();
 		if (!segment) continue;
 		segments.push(segment);
-		const inner = segment.match(SHELL_C)?.[2];
-		if (inner) segments.push(...splitCommands(inner));
+		for (const inner of innerPayloads(segment)) segments.push(...splitCommands(inner));
+	}
+	return segments;
+}
+
+const CD = /^cd(?:\s+(?:--|-[A-Za-z][\w-]*))*\s*(\S+)?$/;
+const CD_WORD = /(?:^|\s)(?:cd|pushd|popd|chdir)(?=\s|$)/;
+const CONDITIONAL = /^(?:if|then|elif|else|while|until|for|do|case|in|esac|fi|done)\b\s*/;
+const UNCONDITIONAL_PREFIX = /^(?:\{|\}|!)\s*/;
+
+/** Rejoin a line the shell would continue: a backslash before the newline. */
+function joinContinuations(command: string): string {
+	return command.replace(/\\\n/g, "");
+}
+
+/** Text with quoted spans blanked, so a `cd` inside a string is not read as one. */
+function unquoted(text: string): string {
+	return text.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, " ");
+}
+
+/** Split a command into tokens the way a shell does: quotes group, and are removed. */
+function tokenize(text: string): string[] {
+	const tokens: string[] = [];
+	let current = "";
+	let quote: string | null = null;
+	let started = false;
+	for (let index = 0; index < text.length; index++) {
+		const char = text[index];
+		if (quote) {
+			if (char === "\\" && quote === '"' && index + 1 < text.length) current += text[++index];
+			else if (char === quote) quote = null;
+			else current += char;
+			continue;
+		}
+		if (char === '"' || char === "'") {
+			quote = char;
+			started = true;
+			continue;
+		}
+		if (/\s/.test(char)) {
+			if (started) {
+				tokens.push(current);
+				current = "";
+				started = false;
+			}
+			continue;
+		}
+		current += char;
+		started = true;
+	}
+	if (started) tokens.push(current);
+	return tokens;
+}
+
+/** Split `-abc` / `-I{}` / `--long=value` into a flag name and its value. */
+function splitFlag(token: string): [string, string | undefined] {
+	if (token.startsWith("--")) {
+		const equals = token.indexOf("=");
+		return equals === -1 ? [token, undefined] : [token.slice(0, equals), token.slice(equals + 1)];
+	}
+	return token.length > 2 ? [token.slice(0, 2), token.slice(2)] : [token, undefined];
+}
+
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"]);
+const SHELL_ARG_FLAGS = new Set(["-o", "-O", "--rcfile", "--init-file"]);
+
+/** The script a `sh -c` / `bash -lc` / `zsh -o pipefail -c` carries, or null. */
+function shellPayload(text: string): string | null {
+	const tokens = stripWrappers(tokenize(text));
+	if (!SHELLS.has(basename(tokens[0] ?? ""))) return null;
+	for (let index = 1; index < tokens.length; index++) {
+		const token = tokens[index];
+		if (token === "--command" || /^-[A-Za-z]*c[A-Za-z]*$/.test(token)) return tokens[index + 1] ?? null;
+		if (token.startsWith("-")) {
+			if (SHELL_ARG_FLAGS.has(token)) index++;
+			continue;
+		}
+		return null; // a script file, not an inline command
+	}
+	return null;
+}
+
+/** The command text a wrapper embeds: `sh -c ...`, `eval ...` and backticks. */
+function innerPayloads(text: string): string[] {
+	const payloads: string[] = [];
+	const shell = shellPayload(text);
+	if (shell !== null) payloads.push(shell);
+	const tokens = stripWrappers(tokenize(text));
+	if (basename(tokens[0] ?? "") === "eval" && tokens.length > 1) payloads.push(tokens.slice(1).join(" "));
+	for (const match of text.matchAll(/`([^`]*)`/g)) payloads.push(match[1]);
+	return payloads;
+}
+
+/** Where a `cd` points, or null when it cannot be known before the shell runs it. */
+function cdTarget(target: string | undefined, cwd: string): string | null {
+	if (!target || target === "-" || target.includes("$") || target.includes("`")) return null;
+	const expanded =
+		target === "~" ? homedir() : target.startsWith("~/") ? join(homedir(), target.slice(2)) : target;
+	const dir = resolve(cwd, expanded);
+	try {
+		return statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? dir : null;
+	} catch {
+		return null;
+	}
+}
+
+export interface Segment {
+	command: string;
+	cwd: string;
+	/** A directory change the walk could not place, so the directory is a guess. */
+	uncertain: boolean;
+	/** The segment as written, before env assignments were stripped. */
+	raw: string;
+}
+
+/** The commands in `command`, each with the directory it will run in.
+ *  A `cd` moves the directory for what follows it. Subshells, brace groups,
+ *  pipeline elements, background jobs and `sh -c` payloads are directory
+ *  scopes: a `cd` inside one is given back when it ends, or, where the shell
+ *  will not run it unconditionally, marks what follows uncertain so `decide`
+ *  can ask instead of allow. */
+export function splitCommandsWithDirs(command: string, cwd: string): Segment[] {
+	const segments: Segment[] = [];
+	const frames: Array<{ paren: boolean; here: string; pipeline: string; listStart: string }> = [];
+	let here = cwd;
+	let listStart = cwd;
+	let pipeline = cwd;
+	let piped = false;
+	let conditionalCd = false;
+	let uncertain = false;
+	let lastSep = "";
+
+	const parts = splitTopLevel(stripHeredocs(joinContinuations(command)));
+	for (let index = 0; index < parts.length; index++) {
+		const part = parts[index];
+		const raw = part.text.trim();
+		const plain = raw.replace(ENV_ASSIGNMENTS, "").trim();
+		if (plain) {
+			let text = plain;
+			while (UNCONDITIONAL_PREFIX.test(text)) text = text.replace(UNCONDITIONAL_PREFIX, "");
+			const conditional = CONDITIONAL.test(text);
+			const body = conditional ? text.replace(CONDITIONAL, "").trim() : text;
+			const wrapperCwd = wrapperDir(body, here);
+			const cd = body.match(CD);
+			if (cd) {
+				const target = cdTarget(cd[1], here);
+				// A cd in a subshell or pipeline element runs elsewhere, one behind a
+				// keyword or a case arm may not run at all, and one after && or || only
+				// runs when the rest of the list does.
+				const untrusted = piped || conditional || lastSep === ")";
+				if (untrusted) uncertain = true;
+				else {
+					if (lastSep === "&&" || lastSep === "||") conditionalCd = true;
+					if (target === null) uncertain = true;
+					else {
+						here = target;
+						// A cd that always runs makes the directory known again.
+						if (lastSep === "" || lastSep === ";" || lastSep === "\n" || lastSep === "&" || lastSep === "{") uncertain = false;
+					}
+				}
+			} else {
+				// A cd the walk cannot place still gets its segment classified: the
+				// command may well be the write itself (`git add cd`).
+				if (CD_WORD.test(unquoted(body))) uncertain = true;
+				const dir = wrapperCwd === undefined ? here : (wrapperCwd ?? here);
+				segments.push({ command: plain, cwd: dir, uncertain: uncertain || wrapperCwd === null, raw });
+				for (const inner of innerPayloads(plain)) {
+					const nested = splitCommandsWithDirs(inner, dir);
+					segments.push(...nested.map((s) => ({ ...s, uncertain: s.uncertain || uncertain })));
+				}
+			}
+		}
+		if (part.sep === "(" || part.sep === "{") {
+			// A function body is not run until it is called, so its cds are not
+			// trusted; a plain brace group runs here and its cds persist.
+			const before = parts[index - 2];
+			const closer = parts[index - 1];
+			const functionBody =
+				part.sep === "{" &&
+				((closer?.sep === ")" &&
+					before?.sep === "(" &&
+					/^(?:function\s+)?[A-Za-z_][\w-]*$/.test(before.text.trim())) ||
+					/^\s*function\s+[A-Za-z_][\w-]*\s*$/.test(part.text));
+			frames.push({ paren: part.sep === "(" || functionBody, here, pipeline, listStart });
+			pipeline = here;
+			listStart = here;
+			piped = false;
+			conditionalCd = false;
+		} else if (part.sep === ")") {
+			const frame = frames.pop();
+			if (frame) {
+				here = frame.here;
+				pipeline = frame.pipeline;
+				listStart = frame.listStart;
+			}
+			piped = false;
+			conditionalCd = false;
+		} else if (part.sep === "}") {
+			// A brace group does not fork: its cd persists in this shell, but the
+			// pipeline and list it was opened in end with it. A function body gives
+			// its directory back instead, since it may never run.
+			const frame = frames.pop();
+			if (frame) {
+				if (frame.paren) here = frame.here;
+				pipeline = frame.pipeline;
+				listStart = frame.listStart;
+			}
+			piped = false;
+			conditionalCd = false;
+		} else if (part.sep === "|") {
+			here = pipeline;
+			piped = true;
+		} else if (part.sep === "&") {
+			// A background job runs in a subshell: its cds do not reach the shell.
+			here = listStart;
+			pipeline = here;
+			piped = false;
+			conditionalCd = false;
+		} else if (part.sep === ";" || part.sep === "\n") {
+			if (conditionalCd) {
+				here = listStart;
+				uncertain = true;
+				conditionalCd = false;
+			}
+			pipeline = here;
+			listStart = here;
+			piped = false;
+		} else if (part.sep === "||") {
+			// `a && cd X || b` runs b whether or not the cd ran.
+			if (conditionalCd) {
+				here = listStart;
+				uncertain = true;
+				conditionalCd = false;
+			}
+			pipeline = here;
+			piped = false;
+		} else if (part.sep === "&&") {
+			pipeline = here;
+			piped = false;
+		}
+		lastSep = part.sep || lastSep;
 	}
 	return segments;
 }
@@ -169,11 +471,127 @@ function pastGlobalFlags(tokens: string[]): string[] {
 	return [tokens[0] ?? "", ...tokens.slice(index)];
 }
 
+/** A token that names the git or jj program: not an assignment, and either
+ *  bare or path-qualified. `basename("GIT_DIR=/x/jj")` is `jj`, so the `=`
+ *  check matters. */
+function isCall(token: string): boolean {
+	return !token.includes("=") && (basename(token) === "git" || basename(token) === "jj");
+}
+
+const WRAPPERS = new Set([
+	"sudo",
+	"exec",
+	"command",
+	"builtin",
+	"nohup",
+	"time",
+	"timeout",
+	"xargs",
+	"env",
+	"nice",
+	"setsid",
+	"stdbuf",
+	"watch",
+	"busybox",
+	"strace",
+	"ionice",
+]);
+
+/** Wrapper flags that take a value, per wrapper: `-r` on xargs does not. */
+const WRAPPER_ARG_FLAGS: Record<string, Set<string>> = {
+	sudo: new Set([
+		"-u", "-g", "-p", "-C", "-D", "-h", "-t", "-T", "-U", "-r", "-a",
+		"--user", "--group", "--prompt", "--close-from", "--chdir", "--host", "--login-class",
+		"--other-user", "--role", "--type", "--command-timeout", "--auth-type",
+	]),
+	xargs: new Set([
+		"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
+		"--arg-file", "--delimiter", "--eof", "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars",
+	]),
+	timeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
+	env: new Set(["-u", "-C", "--unset", "--chdir"]),
+	exec: new Set(["-a"]),
+	nice: new Set(["-n", "--adjustment"]),
+	stdbuf: new Set(["-i", "-o", "-e"]),
+	ionice: new Set(["-c", "-n", "-p", "-t"]),
+};
+
+/** Wrapper flags that move the command they wrap to another directory. */
+const WRAPPER_DIR_FLAGS: Record<string, Set<string>> = {
+	env: new Set(["-C", "--chdir"]),
+	sudo: new Set(["-D", "--chdir"]),
+};
+
+/** The directory a wrapper moves its command into: undefined when it names
+ *  none, null when it names one that cannot be resolved. */
+function wrapperDir(text: string, here: string): string | null | undefined {
+	const tokens = tokenize(text);
+	let index = 0;
+	while (index < tokens.length) {
+		const program = tokens[index].includes("=") ? "" : basename(tokens[index]);
+		if (!WRAPPERS.has(program)) break;
+		index++;
+		while (index < tokens.length && tokens[index].startsWith("-")) {
+			const [name, inline] = splitFlag(tokens[index]);
+			if (WRAPPER_DIR_FLAGS[program]?.has(name)) {
+				const value = inline ?? tokens[++index];
+				return value === undefined ? null : cdTarget(value, here);
+			}
+			index += WRAPPER_ARG_FLAGS[program]?.has(name) && inline === undefined ? 2 : 1;
+		}
+		if (program === "timeout" && /^\d+(?:\.\d+)?[smhd]?$/.test(tokens[index] ?? "")) index++;
+		while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index++;
+	}
+	return undefined;
+}
+
+/** Drop leading wrapper programs and their flags, so `sudo git commit` reads as git. */
+function stripWrappers(tokens: string[]): string[] {
+	let index = 0;
+	while (index < tokens.length) {
+		const program = tokens[index].includes("=") ? "" : basename(tokens[index]);
+		if (!WRAPPERS.has(program)) break;
+		index++;
+		while (index < tokens.length && tokens[index].startsWith("-")) {
+			const [name, inline] = splitFlag(tokens[index]);
+			index += WRAPPER_ARG_FLAGS[program]?.has(name) && inline === undefined ? 2 : 1;
+		}
+		if (program === "timeout" && /^\d+(?:\.\d+)?[smhd]?$/.test(tokens[index] ?? "")) index++;
+		while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index++;
+	}
+	return tokens.slice(index);
+}
+
 function classifySegment(segment: string): Decision {
-	const tokens = pastGlobalFlags(segment.split(/\s+/));
-	const [program, subcommand = "", ...rest] = tokens;
-	if (program === "git") return classifyGit(subcommand, rest);
-	if (program === "jj") {
+	let text = segment.trim();
+	for (;;) {
+		const next = text.replace(UNCONDITIONAL_PREFIX, "").replace(CONDITIONAL, "");
+		if (next === text) break;
+		text = next;
+	}
+	const tokens = tokenize(text).filter(Boolean);
+	// A leading redirection is not the program: `>/dev/null git add x`.
+	let start = 0;
+	while (start < tokens.length && /^\d*[<>]/.test(tokens[start])) start++;
+	const first = basename(tokens[start] ?? "");
+	if (first.includes("$") || first.includes("`")) return { kind: "ask", reason: UNCLEAR_REASON };
+	let wrapped = WRAPPERS.has(first) || first === "coproc" || first === "eval";
+	if (wrapped) {
+		// Whatever the wrapper's flags look like, the program is the first git or
+		// jj it wraps. If it names none, a bare `xargs git` can still read one from
+		// stdin, so say so rather than guess.
+		const at = tokens.findIndex((token, index) => index > start && isCall(token));
+		if (at === -1) return first === "eval" ? { kind: "allow" } : { kind: "ask", reason: UNCLEAR_REASON };
+		start = at;
+	}
+	const call = pastGlobalFlags(tokens.slice(start));
+	const [program, subcommand = "", ...rest] = call;
+	const name = basename(program ?? "");
+	if (name === "git") {
+		if (!subcommand && wrapped) return { kind: "ask", reason: UNCLEAR_REASON };
+		return classifyGit(subcommand, rest);
+	}
+	if (name === "jj") {
 		if (subcommand === "git" && rest[0] === "fetch") return { kind: "ask", reason: FETCH_REASON };
 		if (subcommand === "edit") return { kind: "ask", reason: JJ_EDIT_REASON };
 	}
@@ -219,8 +637,104 @@ export function classifyCommand(command: string): Decision {
 	return decision;
 }
 
-/** Decide what to do with a command run in `cwd`: nothing outside a jj checkout. */
+const REPO_FLAGS: Record<string, Set<string>> = {
+	// `--work-tree` names a work tree, not a repo: git still discovers the repo
+	// from the directory it runs in, so it must not move the guard's eye.
+	git: new Set(["-C", "--git-dir"]),
+	jj: new Set(["-R", "--repository"]),
+};
+
+/** The repo a `git -C` / `--git-dir` / `--work-tree` / `jj -R` or a GIT_DIR-style
+ *  env assignment names, relative to `here`: undefined when the command names
+ *  none, null when it names one that cannot be resolved or names two that
+ *  disagree. */
+function repoOverride(command: string, here: string): string | null | undefined {
+	const tokens = tokenize(command);
+	const named: string[] = [];
+	const note = (value: string | undefined, base = here) => {
+		named.push(value === undefined ? "" : (cdTarget(value, base) ?? ""));
+	};
+	const assignments = (list: string[]) => {
+		for (const token of list) {
+			if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
+			const [name, ...value] = token.split("=");
+			if (name === "GIT_DIR") note(value.join("="));
+		}
+	};
+	const firstCall = tokens.findIndex(isCall);
+	assignments(firstCall === -1 ? tokens : tokens.slice(0, firstCall));
+	const rest = stripWrappers(tokens);
+	const at = rest.findIndex(isCall);
+	if (at === -1) return combine(named);
+	const program = basename(rest[at]);
+	const flags = REPO_FLAGS[program];
+	if (!flags) return combine(named);
+	let base = here;
+	for (let i = at + 1; i < rest.length; i++) {
+		const token = rest[i];
+		let [name, inline] = splitFlag(token);
+		if (!token.startsWith("-")) {
+			// git overloads flags after the subcommand (`commit -C <rev>`), jj's global
+			// -R is accepted anywhere, and over-reading it only ever asks more.
+			if (program === "git") break;
+			continue;
+		}
+		if (!token.startsWith("--") && token.length > 2 && (token.startsWith("-C") || token.startsWith("-R"))) {
+			name = token.slice(0, 2);
+			inline = token.slice(2);
+		}
+		if (!flags.has(name)) {
+			if (FLAGS_WITH_ARG.has(name) && inline === undefined) i++;
+			continue;
+		}
+		note(inline ?? rest[++i], base);
+		if (named[named.length - 1]) base = named[named.length - 1];
+	}
+	return combine(named);
+}
+
+/** No name means the repo is wherever the command runs; a name that cannot be
+ *  resolved, or two names that disagree, means the guard cannot tell. */
+function combine(named: string[]): string | null | undefined {
+	if (named.length === 0) return undefined;
+	if (named.includes("")) return null;
+	const first = named[0];
+	return named.every((dir) => dir === first) ? first : null;
+}
+
+/** A git write hidden in `find -exec` names its own command after the flag. */
+const EXEC_HIDES_GIT = /(?:^|\s)-exec(?:dir)?\s+[^;|&]*\b(?:[\w./-]*\/)?git\b/;
+
+const UNCLEAR_REASON =
+	"Cannot tell which directory this runs in: a directory change could not be read, and a git write may land in a jj checkout. Run the change as its own command, or confirm.";
+
+/** Decide what to do with a command run in `cwd`: judge each segment by the
+ *  directory it will actually run in, following any `cd` ahead of it and any
+ *  `git -C` / `jj -R` that names the repo itself. When the directory is only a
+ *  guess and the segment would mutate a repo, ask rather than allow. */
 export function decide(command: string, cwd: string): Decision {
-	if (findJjRoot(cwd) === null) return { kind: "allow" };
-	return classifyCommand(command);
+	let decision: Decision = { kind: "allow" };
+	for (const segment of splitCommandsWithDirs(command, cwd)) {
+		const classified = classifySegment(segment.command);
+		const override = repoOverride(segment.raw, segment.cwd);
+		if (override === null) {
+			if (classified.kind !== "allow") {
+				return findJjRoot(segment.cwd) !== null ? classified : { kind: "ask", reason: UNCLEAR_REASON };
+			}
+			continue;
+		}
+		const dir = override ?? segment.cwd;
+		const hidesGit = EXEC_HIDES_GIT.test(segment.command);
+		if (findJjRoot(dir) !== null) {
+			if (classified.kind === "deny") return classified;
+			if (hidesGit) return { kind: "ask", reason: UNCLEAR_REASON };
+			if (classified.kind === "ask") decision = classified;
+			continue;
+		}
+		if (classified.kind !== "allow" && segment.uncertain) return { kind: "ask", reason: UNCLEAR_REASON };
+		if (classified.kind === "allow" && hidesGit) {
+			return { kind: "ask", reason: UNCLEAR_REASON };
+		}
+	}
+	return decision;
 }
