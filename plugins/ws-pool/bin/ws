@@ -106,6 +106,7 @@ usage:
                         workspace n (refuses if held; --force) or in every
                         free and stale pool workspace
   ws -C <dir> <cmd>     run cmd for the pool around dir instead of $PWD
+  ws state --path <p>   print a path's lease state without changing it
   ws --help             this text
 
 Pool workspaces are <base>-<n>; labelled ones (<base>-<label>) are only
@@ -322,6 +323,10 @@ describe_holder() {
   else
     print -r -- "human (pid $L[pid])"
   fi
+}
+
+reassigned_msg() {  # name holder
+  print -r -- "Workspace $1 was reassigned to $2 while this session was idle. It is no longer yours: do not edit, build, or run jj there. Note the change ID of your work (jj log), then call EnterWorktree with a short task name to get a new workspace and continue there with \`jj new <change>\`. Do not call ExitWorktree; it would release nothing."
 }
 
 cmd_claim() {
@@ -591,7 +596,7 @@ check_workspace() {  # session pid cwd
       touch_lease $name
     elif ! lease_stale; then
       state=reassigned
-      msg="Workspace $name (the current working directory) was reassigned to $(describe_holder) while this session was idle. It is no longer yours: do not edit, build, or run jj there. Note the change ID of your work (jj log), then call EnterWorktree with a short task name to get a new workspace and continue there with \`jj new <change>\`. Do not call ExitWorktree; it would release nothing."
+      msg=$(reassigned_msg $name "$(describe_holder)")
     else
       write_lease $name agent "$pid" "$session" "$L[name]" 0
       state=adopted
@@ -617,6 +622,45 @@ cmd_check() {
   [[ -n $session && -n $cwd ]] || die "check requires --session and --cwd"
   find_pool "$cwd" || return 0
   check_workspace "$session" "$pid" "$cwd"
+}
+
+# Read-only lease state of a path; never writes or touches a lease.
+cmd_state() {
+  local target= session= pid= a
+  while (( $# )); do
+    case $1 in
+      --path) target=$2; shift 2 ;;
+      --session) session=$2; shift 2 ;;
+      --pid) pid=$2; shift 2 ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+  [[ -n $target ]] || die "state requires --path"
+  local name= out_path=$target state=outside msg=
+  if is_primary_path "$target"; then
+    :
+  elif name=$(ws_of_path "$target"); then
+    out_path=$WS_PARENT/$name
+    if [[ ! -d $out_path ]]; then
+      state=gone
+    else
+      lock
+      if read_lease $name; then
+        if held_by "$session" "$pid"; then
+          state=held
+        elif ! lease_stale; then
+          state=other
+          msg=$(reassigned_msg $name "$(describe_holder)")
+        else
+          state=free
+        fi
+      else
+        state=free
+      fi
+    fi
+  fi
+  jq -n --arg w "$name" --arg p "$out_path" --arg s "$state" --arg m "$msg" \
+    '{workspace:$w,path:$p,state:$s} + (if $m=="" then {} else {message:$m} end)'
 }
 
 # --- Claude Code hooks ---------------------------------------------------------------
@@ -766,7 +810,7 @@ main() {
     print -r -- "$EPOCHREALTIME $cmd CLAUDE_PID=${CLAUDE_PID:-} session=${CLAUDE_CODE_SESSION_ID:-} cwd=$PWD" >> $WS_DEBUG_LOG
   (( $# )) && shift
   case $cmd in
-    claim|ls|list|release|hold|held|touch|add|rm|remove|park|primary|lease-path) need_pool ;;
+    claim|ls|list|release|hold|held|touch|add|rm|remove|park|primary|lease-path|state) need_pool ;;
   esac
   case $cmd in
     -h|--help|help) usage ;;
@@ -791,6 +835,7 @@ main() {
     primary) cmd_primary ;;
     is-primary) cmd_is_primary "$@" ;;
     check) cmd_check "$@" ;;
+    state) cmd_state "$@" ;;
     *) usage >&2; exit 2 ;;
   esac
 }

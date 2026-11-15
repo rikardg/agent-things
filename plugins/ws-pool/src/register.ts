@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { parseCheck, resolvePath, type RunWs } from "./ws.ts";
+import { parseCheck, parseState, resolvePath, type RunWs } from "./ws.ts";
 
 export interface FactoryTool {
   description: string;
@@ -17,8 +17,10 @@ export interface WsPoolDeps {
   now: () => number;
 }
 
+interface SessionEntry { type?: string; customType?: string; data?: { workspace?: unknown } }
+
 interface SessionContext {
-  sessionManager: { getSessionId: () => string; getCwd: () => string };
+  sessionManager: { getSessionId: () => string; getCwd: () => string; getBranch?: () => SessionEntry[] };
   ui?: {
     setStatus(key: string, text: string | undefined): void;
     theme?: { fg(color: string, text: string): string };
@@ -40,6 +42,21 @@ const BUILTIN_TOOL_NAMES = ["read", "write", "edit", "grep", "find", "ls"] as co
 const STATUS_KEY = "agent-ws";
 
 const ENTER_NOTE = "Start your task with `jj new <rev>`.";
+
+// The last workspace this session entered or released. Used only to report
+// what happened to it; recovery never adopts a workspace on the strength of
+// this entry (a free workspace is not ours until EnterWorktree leases it).
+const lastWorkspace = (ctx: SessionContext): string | null => {
+  const entries = ctx.sessionManager.getBranch?.() ?? [];
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry?.type === "custom" && entry.customType === "ws-pool") {
+      const workspace = entry.data?.workspace;
+      return typeof workspace === "string" && workspace ? workspace : null;
+    }
+  }
+  return null;
+};
 
 const NO_POOL = "This session is not in a ws pool; run `ws init` in the base checkout to set one up.";
 
@@ -166,15 +183,54 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
     }
     const primary = primaryResult.stdout.trim();
     const cwd = ctx.sessionManager.getCwd();
-    // The core resolves symlinks; a string compare against its real path would not.
-    if ((await deps.runWs(["is-primary", "--path", cwd])).code === 0) {
-      pi.sendMessage({ customType: "ws-pool-control-plane", content: controlPlaneGuidance(primary), display: true }, { deliverAs: "nextTurn" });
+
+    // A reload or resume loses `active` but not necessarily the lease. Re-adopt
+    // only a workspace this session still holds.
+    const held = await deps.runWs(leaseArgs(ctx, "held"));
+    const heldPath = held.code === 0 ? held.stdout.trim() : "";
+    if (heldPath) {
+      const info = parseCheck((await deps.runWs(checkArgs(ctx, heldPath))).stdout);
+      if (info && info.state !== "reassigned") {
+        active = info.path || heldPath;
+        pi.appendEntry("ws-pool", { workspace: active });
+        pi.sendMessage({ customType: "ws-pool-resumed", content: `Resumed in ${basename(active)}; this session still holds the workspace. Keep it until the session ends or the user asks you to release it.`, display: true }, { deliverAs: "nextTurn" });
+        showStatus(ctx);
+        return;
+      }
     }
+
+    // Starting inside a workspace is an explicit choice; adopt that one.
+    let warned = false;
     const info = parseCheck((await deps.runWs(checkArgs(ctx, cwd))).stdout);
     if (info?.state === "reassigned") {
       pi.sendMessage({ customType: "ws-pool-reassigned", content: info.message ?? "", display: true }, { deliverAs: "nextTurn" });
+      warned = true;
     } else if (info) {
       active = info.path;
+      pi.appendEntry("ws-pool", { workspace: active });
+    }
+
+    // No active workspace: report what happened to the last one, but never
+    // adopt it. A free workspace is not ours until EnterWorktree leases it.
+    if (!active && !warned) {
+      const last = lastWorkspace(ctx);
+      if (last) {
+        const state = parseState((await deps.runWs(["-C", last, "state", "--path", last, "--session", ctx.sessionManager.getSessionId(), "--pid", String(process.pid)])).stdout);
+        if (state?.state === "other") {
+          pi.sendMessage({ customType: "ws-pool-reassigned", content: state.message ?? "", display: true }, { deliverAs: "nextTurn" });
+          warned = true;
+        } else if (state?.state === "free") {
+          pi.sendMessage({ customType: "ws-pool-reassigned", content: `Your previous workspace ${basename(last)} is free; this session does not hold it. Call EnterWorktree with a short task name to get a workspace.`, display: true }, { deliverAs: "nextTurn" });
+          warned = true;
+        } else if (state?.state === "gone" || state?.state === "outside") {
+          pi.sendMessage({ customType: "ws-pool-reassigned", content: `Your previous workspace ${basename(last)} is gone; call EnterWorktree with a short task name to get a new one.`, display: true }, { deliverAs: "nextTurn" });
+          warned = true;
+        }
+      }
+    }
+
+    if (!active && !warned && (await deps.runWs(["is-primary", "--path", cwd])).code === 0) {
+      pi.sendMessage({ customType: "ws-pool-control-plane", content: controlPlaneGuidance(primary), display: true }, { deliverAs: "nextTurn" });
     }
     showStatus(ctx);
   });
@@ -210,7 +266,7 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
   });
 
   pi.on("session_shutdown", async (event: { reason: string }, ctx: SessionContext) => {
-    if (disabled || event.reason === "reload" || !active) return;
+    if (disabled || event.reason === "reload") return;
     await deps.runWs(leaseArgs(ctx, "release"));
     active = null;
   });

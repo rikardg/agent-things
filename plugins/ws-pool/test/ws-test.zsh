@@ -389,6 +389,18 @@ check "ws -C <dir> claim cds into the workspace" yes $([[ ${out%% *} == $root/t/
 check "ws -C <dir> claim records the lease" yes $([[ ${out#* } == $WS_STATE/leases/repo-<-> ]] && print yes || print no)
 rm -f $WS_STATE/leases/*(N)
 
+# --- read-only state query ---
+$ws claim repo-2 </dev/null >/dev/null 2>&1
+st=$($ws state --path $root/t/repo-2 --session s9)
+check "state reports another holder" other "$(print -r -- $st | jq -r .state)"
+check "state carries the reassignment message" yes $([[ $(print -r -- $st | jq -r .message) == *EnterWorktree* ]] && print yes || print no)
+rm -f $WS_STATE/leases/*(N)
+st=$($ws state --path $root/t/repo-2 --session s9)
+check "state reports free" free "$(print -r -- $st | jq -r .state)"
+st=$($ws state --path $WS_PRIMARY --session s9)
+check "state reports the control plane as outside" outside "$(print -r -- $st | jq -r .state)"
+rm -f $WS_STATE/leases/*(N)
+
 print
 (( fails )) && { print "$fails failed"; exit 1 }
 print "all passed"

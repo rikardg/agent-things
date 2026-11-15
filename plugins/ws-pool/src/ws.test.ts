@@ -1,6 +1,6 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
-import { parseCheck, resolvePath, runWsWithBin } from "./ws.ts";
+import { parseCheck, parseState, resolvePath, runWsWithBin } from "./ws.ts";
 
 test("parseCheck returns null for empty output", () => {
   assert.equal(parseCheck(""), null);
@@ -9,6 +9,11 @@ test("parseCheck returns null for empty output", () => {
 test("parseCheck reads the neutral JSON", () => {
   assert.deepEqual(parseCheck('{"workspace":"repo-2","path":"/x/repo-2","state":"adopted"}'),
     { workspace: "repo-2", path: "/x/repo-2", state: "adopted" });
+});
+
+test("parseState reads the read-only state JSON", () => {
+  assert.deepEqual(parseState('{"workspace":"repo-2","path":"/x/repo-2","state":"other","message":"taken"}'),
+    { workspace: "repo-2", path: "/x/repo-2", state: "other", message: "taken" });
 });
 
 test("resolvePath keeps absolute paths and joins relative ones", () => {

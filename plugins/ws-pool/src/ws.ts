@@ -15,17 +15,24 @@ export function runWsWithBin(binPath: string): RunWs {
   });
 }
 export interface CheckInfo { workspace: string; path: string; state: "held" | "adopted" | "reassigned"; message?: string }
-export function parseCheck(stdout: string): CheckInfo | null {
+export interface StateInfo { workspace: string; path: string; state: "held" | "free" | "other" | "gone" | "outside"; message?: string }
+function parseJsonLine<T>(stdout: string): T | null {
   for (const line of stdout.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
-      return JSON.parse(trimmed) as CheckInfo;
+      return JSON.parse(trimmed) as T;
     } catch {
       continue;
     }
   }
   return null;
+}
+export function parseCheck(stdout: string): CheckInfo | null {
+  return parseJsonLine<CheckInfo>(stdout);
+}
+export function parseState(stdout: string): StateInfo | null {
+  return parseJsonLine<StateInfo>(stdout);
 }
 export function resolvePath(cwd: string, p: string): string {
   return isAbsolute(p) ? p : resolve(cwd, p);

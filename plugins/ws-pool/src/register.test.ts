@@ -41,7 +41,7 @@ function harness(responses: Array<{ code?: number; stdout?: string; stderr?: str
   return { calls, tools, handlers, messages, statuses, ui };
 }
 
-const c = (cwd: string, sessionId = "s1", ui: any = { setStatus: () => {} }) => ({ cwd, ui, sessionManager: { getSessionId: () => sessionId, getCwd: () => cwd } });
+const c = (cwd: string, sessionId = "s1", ui: any = { setStatus: () => {} }, entries: any[] = []) => ({ cwd, ui, sessionManager: { getSessionId: () => sessionId, getCwd: () => cwd, getBranch: () => entries } });
 
 test("registers the worktree tools", () => {
   const { tools } = harness([]);
@@ -128,6 +128,48 @@ test("session_start adopts a workspace when check says adopted", async () => {
   assert.match(res.content[0].text, /read:\/ws\/repo-2/);
 });
 
+test("session_start re-adopts the lease this session still holds", async () => {
+  const h = harness([
+    { stdout: "/primary\n" },
+    { stdout: "/ws/repo-2\n" },
+    { stdout: '{"workspace":"repo-2","path":"/ws/repo-2","state":"held"}\n' },
+  ]);
+  await (h.handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "reload" },
+    c("/primary", "s1", h.ui, [{ type: "custom", customType: "ws-pool", data: { workspace: "/ws/repo-3" } }]));
+  assert.equal(h.statuses.get("agent-ws"), "[ws: repo-2]");
+  assert.match(h.messages[0].m.content, /Resumed in repo-2/);
+  assert.equal(h.calls.some((a) => a[0] === "-C" && a[1] === "/ws/repo-3"), false);
+});
+
+test("session_start does not adopt a free previous workspace", async () => {
+  const h = harness([
+    { stdout: "/primary\n" },
+    { stdout: "" },
+    { stdout: "" },
+    { stdout: '{"workspace":"repo-2","path":"/ws/repo-2","state":"free"}\n' },
+  ]);
+  await (h.handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "startup" },
+    c("/primary", "s1", h.ui, [{ type: "custom", customType: "ws-pool", data: { workspace: "/ws/repo-2" } }]));
+  assert.equal(h.statuses.get("agent-ws"), "[ws: -]");
+  assert.match(h.messages[0].m.content, /is free/);
+  const res = await h.tools.get("read").execute("id", { path: "f" }, undefined, undefined, c("/primary"));
+  assert.match(res.content[0].text, /read:\/primary/);
+});
+
+test("session_start warns when the previous workspace was reassigned", async () => {
+  const h = harness([
+    { stdout: "/primary\n" },
+    { stdout: "" },
+    { stdout: "" },
+    { stdout: '{"workspace":"repo-2","path":"/ws/repo-2","state":"other","message":"taken"}\n' },
+  ]);
+  await (h.handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "startup" },
+    c("/primary", "s1", h.ui, [{ type: "custom", customType: "ws-pool", data: { workspace: "/ws/repo-2" } }]));
+  assert.equal(h.messages.length, 1);
+  assert.equal(h.messages[0].m.content, "taken");
+  assert.equal(h.statuses.get("agent-ws"), "[ws: -]");
+});
+
 test("before_agent_start returns a message when reassigned", async () => {
   const { handlers } = harness([{ stdout: '{"workspace":"repo-2","path":"/ws/repo-2","state":"reassigned","message":"moved"}\n' }]);
   const out = await (handlers.get("before_agent_start")![0] as Function)({ type: "before_agent_start" }, c("/primary"));
@@ -161,6 +203,12 @@ test("session_shutdown releases on quit", async () => {
   await tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary"));
   await (handlers.get("session_shutdown")![0] as Function)({ type: "session_shutdown", reason: "quit" }, c("/primary"));
   assert.deepEqual(calls.at(-1), ["-C", "/primary", "release", "--session", "s1", "--pid", String(process.pid)]);
+});
+
+test("session_shutdown releases a lease even when active was lost", async () => {
+  const { handlers, calls } = harness([{}]);
+  await (handlers.get("session_shutdown")![0] as Function)({ type: "session_shutdown", reason: "quit" }, c("/primary"));
+  assert.deepEqual(calls[0], ["-C", "/primary", "release", "--session", "s1", "--pid", String(process.pid)]);
 });
 
 test("session_shutdown keeps the lease on reload", async () => {
@@ -218,14 +266,14 @@ test("EnterWorktree result has no checklist", async () => {
 });
 
 test("control-plane guidance asks the core, so a symlinked cwd still matches", async () => {
-  const { handlers, messages, calls } = harness([{ stdout: "/private/primary\n" }, { code: 0 }, { stdout: "" }]);
+  const { handlers, messages, calls } = harness([{ stdout: "/private/primary\n" }, { code: 0 }, { stdout: "" }, { code: 0 }]);
   await (handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "startup" }, c("/primary"));
-  assert.deepEqual(calls[1], ["is-primary", "--path", "/primary"]);
+  assert.deepEqual(calls.at(-1), ["is-primary", "--path", "/primary"]);
   assert.match(messages[0].m.content, /control plane/);
 });
 
 test("no control-plane guidance in a pool workspace", async () => {
-  const { handlers, messages } = harness([{ stdout: "/primary\n" }, { code: 1 }, { stdout: "" }]);
+  const { handlers, messages } = harness([{ stdout: "/primary\n" }, { code: 1 }, { stdout: "" }, { code: 1 }]);
   await (handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "startup" }, c("/ws/repo-2"));
   assert.equal(messages.length, 0);
 });
