@@ -274,6 +274,11 @@ describe("review round two: compound shapes and wrappers", () => {
     expect(danger(`case x in q) cd ${gitRepo};; esac; git add x`)).toBe("deny");
   });
 
+  it("does not read a case subject as the program", () => {
+    expect(danger('case "$s" in completed/*) echo "$s"; break;; esac')).toBe("allow");
+    expect(danger('case "$s" in q) git add x;; esac')).toBe("deny");
+  });
+
   it("keeps a backgrounded cd out of the shell", () => {
     expect(danger(`cd ${gitRepo} & git add x`)).toBe("deny");
   });

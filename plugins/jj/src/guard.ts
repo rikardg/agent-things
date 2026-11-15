@@ -567,7 +567,12 @@ function stripWrappers(tokens: string[]): string[] {
 function classifySegment(segment: string): Decision {
 	let text = segment.trim();
 	for (;;) {
-		const next = text.replace(UNCONDITIONAL_PREFIX, "").replace(CONDITIONAL, "");
+		const unconditional = text.replace(UNCONDITIONAL_PREFIX, "");
+		// `case <subject> in <pattern>` carries data, not a program; the arm
+		// after `)` is a segment of its own. Stripping `case` would leave the
+		// subject (`"$s"`) as the program and ask about it.
+		if (/^case(?:\s|$)/.test(unconditional)) return { kind: "allow" };
+		const next = unconditional.replace(CONDITIONAL, "");
 		if (next === text) break;
 		text = next;
 	}
