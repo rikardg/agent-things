@@ -38,6 +38,30 @@ will run, it asks first.
 
 Tests: `cd plugins/jj && bun test`
 
+## `titlebar-spinner`
+
+```
+pi install "$PWD/plugins/titlebar-spinner"
+```
+
+A braille spinner in the terminal title while the agent is working — `⠋ π -
+<session> - <directory>` — so a background tab tells you at a glance whether pi
+is still running. Between runs it restores the title pi sets itself, so nothing
+jumps when it stops.
+
+Busy means `agent_start` to `agent_settled`, not `agent_end`: auto-retries,
+compaction retries and queued follow-ups keep the run alive past `agent_end`, and
+a spinner stopped there would freeze mid-run. The timer is cleared on
+`session_shutdown`, and print and JSON mode are left alone — nothing is written
+to stdout on the answer's side of the pipe.
+
+Works in any terminal that honours OSC 0 for its tab or window title (kitty,
+iTerm2, WezTerm, Ghostty, Windows Terminal). Under tmux, `set-titles on` passes
+it through. Kitty's own `activity_symbol` is not an alternative — it lights up on
+kitty's activity events, which pi never triggers while working.
+
+Tests: `cd plugins/titlebar-spinner && bun test`
+
 ## `todo`
 
 ```

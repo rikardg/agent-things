@@ -1,0 +1,14 @@
+{
+  "name": "agent-things-titlebar-spinner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "keywords": ["pi-package"],
+  "pi": {
+    "extensions": ["./pi/extension.ts"]
+  },
+  "scripts": { "test": "bun test" },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}
