@@ -214,15 +214,14 @@ test("guard blocks an edit in a reassigned workspace", async () => {
   assert.equal(out.reason, "taken");
 });
 
-test("guard allows an edit in the active workspace without querying", async () => {
+test("guard allows an edit in the active workspace", async () => {
   nowMs = 0;
-  const h = harness([{ stdout: "/ws/repo-2\n" }]);
+  const h = harness([{ stdout: "/ws/repo-2\n" }, { code: 1 }, { stdout: '{"workspace":"repo-2","path":"/ws/repo-2","state":"held"}\n' }]);
   await h.tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary"));
-  const before = h.calls.length;
   const out = await (h.handlers.get("tool_call")![0] as Function)(
     { type: "tool_call", toolName: "edit", input: { path: "/ws/repo-2/f.ts" } }, c("/primary"));
   assert.equal(out, undefined);
-  assert.equal(h.calls.length, before);
+  assert.ok(h.calls.at(-1)!.includes("state"));
 });
 
 test("guard blocks cd into a workspace this session does not hold", async () => {

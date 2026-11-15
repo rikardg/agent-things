@@ -316,7 +316,6 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
     const raw = event.input?.path;
     if (typeof raw !== "string") return;
     const path = resolvePath(effectiveCwd(ctx), raw);
-    if (active && (path === active || path.startsWith(`${active}/`))) return;
     if ((await deps.runWs(["is-primary", "--path", path])).code === 0) {
       const primary = (await deps.runWs(["-C", path, "primary"])).stdout.trim() || "the control plane";
       return { block: true, reason: guardReason(path, primary) };
