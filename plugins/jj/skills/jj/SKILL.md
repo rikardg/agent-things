@@ -11,6 +11,9 @@ descriptions, bookmarks, and the working copy all belong to jj. Read-only
 listings with no bare name) is fine. `git` writes, history rewrites, branch
 creation and branch deletion are refused.
 
+The rule is per checkout: a directory with a `.jj` is jj-managed; a plain
+`git clone` elsewhere (a tap repo, for example) is ordinary git.
+
 ## Workspaces
 
 A jj repo can have several working copies on disk, each with its own `@`.
