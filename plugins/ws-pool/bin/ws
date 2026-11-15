@@ -591,7 +591,7 @@ check_workspace() {  # session pid cwd
       touch_lease $name
     elif ! lease_stale; then
       state=reassigned
-      msg="Workspace $name (the current working directory) was reassigned to $(describe_holder) while this session was idle. Do not edit or build there. Note the change ID of your work (jj log), call ExitWorktree with action \"keep\" (this only releases; nothing is deleted), then EnterWorktree with a short task name to get a new workspace, and continue there with \`jj new <change>\`."
+      msg="Workspace $name (the current working directory) was reassigned to $(describe_holder) while this session was idle. It is no longer yours: do not edit, build, or run jj there. Note the change ID of your work (jj log), then call EnterWorktree with a short task name to get a new workspace and continue there with \`jj new <change>\`. Do not call ExitWorktree; it would release nothing."
     else
       write_lease $name agent "$pid" "$session" "$L[name]" 0
       state=adopted
@@ -725,7 +725,7 @@ hook_check() {
 hook_session_start() {
   read_hook cwd
   find_pool "$H[cwd]" && is_primary_path $H[cwd] || return 0
-  local msg="This session runs in ${WS_PRIMARY}, the user's control plane: the checkout where they start and gather sessions. It is never leased to agents (\`ws ls\` shows it as \"control\"). Reading files, jj log/show/diff, \`ws ls\` and answering questions are fine here. Before editing files in this repo, building, running tests, or anything that changes its working copy or moves @, call EnterWorktree with a short task name and do that work in the pool workspace it gives you. File edits under ${WS_PRIMARY} are denied. Work in other directories is not affected."
+  local msg="This session runs in ${WS_PRIMARY}, the user's control plane: the checkout where they start and gather sessions. It is never leased to agents (\`ws ls\` shows it as \"control\"). Reading files, jj log/show/diff, \`ws ls\` and answering questions are fine here. Before editing files in this repo, building, running tests, or anything that changes its working copy or moves @, call EnterWorktree with a short task name and do that work in the pool workspace it gives you. Keep that workspace for the whole session: call ExitWorktree only when the user asks you to release it. File edits under ${WS_PRIMARY} are denied. Work in other directories is not affected."
   jq -n --arg m $msg '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $m}}'
 }
 

@@ -136,8 +136,9 @@ Repos without one are left alone. The config keys:
 | `max_pool` | `6`       | most numbered workspaces the pool grows to |
 | `idle_ttl` | `7200`    | seconds without a heartbeat before a lease is stale |
 
-Claude Code — EnterWorktree leases a workspace, ExitWorktree releases it,
-nothing is ever deleted:
+Claude Code — EnterWorktree leases a workspace; ExitWorktree releases it
+only when asked (the lease lasts for the session), and nothing is ever
+deleted:
 
 ```
 claude plugin marketplace add "$PWD"

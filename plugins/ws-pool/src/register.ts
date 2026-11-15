@@ -10,6 +10,7 @@ export interface FactoryTool {
 export type ToolFactory = (cwd: string) => FactoryTool;
 export interface WsPoolDeps {
   runWs: RunWs;
+  binDir: string;
   tools: Record<"read" | "write" | "edit" | "grep" | "find" | "ls", ToolFactory>;
   createBashTool: (cwd: string, options: { spawnHook: (c: { command: string; cwd: string; env: Record<string, string | undefined> }) => { command: string; cwd: string; env: Record<string, string | undefined> } }) => FactoryTool;
   parameters: { enterWorktree: unknown; exitWorktree: unknown };
@@ -43,7 +44,7 @@ const ENTER_NOTE = "Start your task with `jj new <rev>`.";
 const NO_POOL = "This session is not in a ws pool; run `ws init` in the base checkout to set one up.";
 
 const controlPlaneGuidance = (primary: string) =>
-  `This session runs in ${primary}, the user's control plane: the checkout where you start and gather sessions. It is never leased to agents (\`ws ls\` shows it as "control"). Reading files, jj log/show/diff, \`ws ls\` and answering questions are fine here. Before editing files in this repo, building, running tests, or anything that changes its working copy or moves @, call EnterWorktree with a short task name and do that work in the pool workspace it gives you. File edits under ${primary} are denied. Work in other directories is not affected.`;
+  `This session runs in ${primary}, the user's control plane: the checkout where you start and gather sessions. It is never leased to agents (\`ws ls\` shows it as "control"). Reading files, jj log/show/diff, \`ws ls\` and answering questions are fine here. Before editing files in this repo, building, running tests, or anything that changes its working copy or moves @, call EnterWorktree with a short task name and do that work in the pool workspace it gives you. Keep that workspace for the whole session: call ExitWorktree only when the user asks you to release it. File edits under ${primary} are denied. Work in other directories is not affected.`;
 
 // Same wording as the Claude Code hook (bin/ws hook_guard).
 const guardReason = (path: string, primary: string) =>
@@ -98,20 +99,32 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
 
   pi.registerTool({
     name: "ExitWorktree",
-    description: "Release the pool workspace lease",
+    description: "Release the pool workspace lease. Only call this when the user asks; keep the workspace for the session.",
     label: "ExitWorktree",
-    promptSnippet: "Release the pool workspace lease",
-    promptGuidelines: ["Release the pool workspace with ExitWorktree when the task is done."],
+    promptSnippet: "Release the pool workspace lease only when the user asks",
+    promptGuidelines: ["Keep the workspace for the whole session. Call ExitWorktree only when the user asks you to release it, or when the workspace is no longer yours; a release lets another session take it and follow-ups then rebuild elsewhere."],
     parameters: deps.parameters.exitWorktree,
     execute: async (_id, _params, _signal, _onUpdate, ctx) => {
       if (disabled) {
         return { content: [{ type: "text", text: NO_POOL }], details: { workspace: null } };
       }
+      const held = await deps.runWs(leaseArgs(ctx as SessionContext, "held"));
+      if (held.code !== 0) {
+        const reason = held.stderr.trim() || `ws held exited with code ${held.code}`;
+        return { content: [{ type: "text", text: `Could not check the lease: ${reason}` }], details: { error: true }, isError: true };
+      }
+      const path = held.stdout.trim();
+      if (!path) {
+        active = null;
+        pi.appendEntry("ws-pool", { workspace: null });
+        showStatus(ctx as SessionContext);
+        return { content: [{ type: "text", text: "This session holds no workspace; nothing was released." }], details: { workspace: null } };
+      }
       await deps.runWs(leaseArgs(ctx as SessionContext, "release"));
       active = null;
       pi.appendEntry("ws-pool", { workspace: null });
       showStatus(ctx as SessionContext);
-      return { content: [{ type: "text", text: "Workspace released; nothing deleted, changes remain in @" }], details: { workspace: null } };
+      return { content: [{ type: "text", text: `Released ${basename(path)}; nothing deleted, changes remain in @` }], details: { workspace: null } };
     },
   });
 
@@ -129,7 +142,14 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
   }
 
   const bash = deps.createBashTool(process.cwd(), {
-    spawnHook: (c) => ({ ...c, cwd: active ?? c.cwd }),
+    spawnHook: (c) => {
+      const path = c.env.PATH ?? process.env.PATH ?? "";
+      return {
+        ...c,
+        cwd: active ?? c.cwd,
+        env: { ...c.env, PATH: path ? `${deps.binDir}:${path}` : deps.binDir },
+      };
+    },
   });
   pi.registerTool({
     ...bash,

@@ -13,6 +13,7 @@ function harness(responses: Array<{ code?: number; stdout?: string; stderr?: str
   const ui = { setStatus: (key: string, text: string | undefined) => statuses.set(key, text) };
   const deps: WsPoolDeps = {
     runWs: async (args) => { calls.push(args); const r = responses.shift() ?? {}; return { code: r.code ?? 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }; },
+    binDir: "/ws/bin",
     tools: Object.fromEntries(["read","write","edit","grep","find","ls"].map((n) => [n, (cwd: string) => ({
       description: n, label: n, parameters: {}, execute: async (_id: string, _p: any, _s?: any, _u?: any, ctx?: any) => {
         const at = ctx?.cwd ?? cwd;
@@ -22,8 +23,9 @@ function harness(responses: Array<{ code?: number; stdout?: string; stderr?: str
     createBashTool: (cwd, opts) => ({
       description: "bash", label: "bash", parameters: {},
       execute: async (_id, _p, _s, _u, ctx) => {
-        const base = { command: "x", cwd: (ctx as any)?.cwd ?? cwd, env: {} };
-        return { content: [{ type: "text", text: `bash:${opts.spawnHook(base).cwd}` }], details: {} };
+        const base = { command: "x", cwd: (ctx as any)?.cwd ?? cwd, env: { PATH: "/usr/bin" } };
+        const hooked = opts.spawnHook(base);
+        return { content: [{ type: "text", text: `bash:${hooked.cwd}:${hooked.env.PATH ?? ""}` }], details: {} };
       },
     }),
     parameters: { enterWorktree: {}, exitWorktree: {} },
@@ -61,11 +63,19 @@ test("EnterWorktree surfaces a full pool as an error", async () => {
 });
 
 test("ExitWorktree releases", async () => {
-  const { tools, calls } = harness([{ stdout: "/ws/repo-2\n" }, {}]);
+  const { tools, calls } = harness([{ stdout: "/ws/repo-2\n" }, { stdout: "/ws/repo-2\n" }, {}]);
   await tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary"));
   const res = await tools.get("ExitWorktree").execute("id", { action: "keep" }, undefined, undefined, c("/primary"));
-  assert.deepEqual(calls[1], ["-C", "/primary", "release", "--session", "s1", "--pid", String(process.pid)]);
-  assert.match(res.content[0].text, /released/i);
+  assert.deepEqual(calls[2], ["-C", "/primary", "release", "--session", "s1", "--pid", String(process.pid)]);
+  assert.match(res.content[0].text, /Released repo-2/);
+});
+
+test("ExitWorktree with no lease says so and calls nothing", async () => {
+  const { tools, calls } = harness([{ stdout: "" }]);
+  const res = await tools.get("ExitWorktree").execute("id", {}, undefined, undefined, c("/primary"));
+  assert.match(res.content[0].text, /holds no workspace/);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].includes("held"));
 });
 
 test("file tools bind to the session cwd before entering", async () => {
@@ -88,8 +98,15 @@ test("bash binds to the workspace after entering", async () => {
   assert.match(res.content[0].text, /bash:\/ws\/repo-2/);
 });
 
+test("bash gets the ws bin dir on PATH", async () => {
+  const { tools } = harness([{ stdout: "/ws/repo-2\n" }]);
+  await tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary"));
+  const res = await tools.get("bash").execute("id", { command: "ls" }, undefined, undefined, c("/primary"));
+  assert.match(res.content[0].text, /bash:\/ws\/repo-2:\/ws\/bin:\/usr\/bin/);
+});
+
 test("tool binding reverts on exit", async () => {
-  const { tools } = harness([{ stdout: "/ws/repo-2\n" }, {}]);
+  const { tools } = harness([{ stdout: "/ws/repo-2\n" }, { stdout: "/ws/repo-2\n" }, {}]);
   await tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary"));
   await tools.get("ExitWorktree").execute("id", {}, undefined, undefined, c("/primary"));
   const res = await tools.get("bash").execute("id", { command: "ls" }, undefined, undefined, c("/primary"));
@@ -101,6 +118,7 @@ test("session_start sends control-plane guidance when cwd is primary", async () 
   await (handlers.get("session_start")![0] as Function)({ type: "session_start", reason: "startup" }, c("/primary"));
   assert.deepEqual(calls[0], ["-C", "/primary", "primary"]);
   assert.match(messages[0].m.content, /control plane/);
+  assert.match(messages[0].m.content, /Keep that workspace for the whole session/);
 });
 
 test("session_start adopts a workspace when check says adopted", async () => {
@@ -235,7 +253,7 @@ test("status shows the leased workspace", async () => {
 });
 
 test("status is a dash once the lease is released", async () => {
-  const h = harness([{ stdout: "/ws/repo-2\n" }, {}]);
+  const h = harness([{ stdout: "/ws/repo-2\n" }, { stdout: "/ws/repo-2\n" }, {}]);
   await h.tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary", "s1", h.ui));
   await h.tools.get("ExitWorktree").execute("id", {}, undefined, undefined, c("/primary", "s1", h.ui));
   assert.equal(h.statuses.get("agent-ws"), "[ws: -]");

@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createBashTool, createEditTool, createFindTool, createGrepTool, createLsTool, createReadTool, createWriteTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -9,6 +10,7 @@ const bin = new URL("../bin/ws", import.meta.url).pathname;
 export default function (pi: ExtensionAPI) {
   const deps: WsPoolDeps = {
     runWs: runWsWithBin(process.env.WS_BIN ?? bin),
+    binDir: dirname(bin),
     tools: { read: createReadTool, write: createWriteTool, edit: createEditTool, grep: createGrepTool, find: createFindTool, ls: createLsTool },
     createBashTool,
     parameters: {
