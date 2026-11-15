@@ -32,8 +32,9 @@ the conflict-resolution workflow, and `jj run`.
 
 The guard is a guard, not a sandbox: it matches the bash command it is given,
 segment by segment (`&&`, `;`, `|`, and `sh -c`), and a command it cannot
-parse passes through. It never fires outside a jj checkout, and it never
-blocks a read-only command.
+parse passes through. It never denies outside a jj checkout; when it cannot
+tell which directory a git write would land in, or what a wrapped program
+will run, it asks first.
 
 Tests: `cd plugins/jj && bun test`
 

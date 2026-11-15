@@ -510,6 +510,8 @@ const WRAPPER_ARG_FLAGS: Record<string, Set<string>> = {
 	]),
 	timeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
 	env: new Set(["-u", "-C", "--unset", "--chdir"]),
+	watch: new Set(["-n", "--interval"]),
+	time: new Set(["-f", "--format", "-o", "--output"]),
 	exec: new Set(["-a"]),
 	nice: new Set(["-n", "--adjustment"]),
 	stdbuf: new Set(["-i", "-o", "-e"]),
@@ -574,21 +576,44 @@ function classifySegment(segment: string): Decision {
 	let start = 0;
 	while (start < tokens.length && /^\d*[<>]/.test(tokens[start])) start++;
 	const first = basename(tokens[start] ?? "");
-	if (first.includes("$") || first.includes("`")) return { kind: "ask", reason: UNCLEAR_REASON };
+	// A bare assignment is no program: `x=$(...)` is split at the paren, and the
+	// fragment `x=$` must not read as one — unless the value hides a substitution
+	// the splitter did not expose. Single quotes make one literal.
+	if (ASSIGNMENT_ONLY.test(text) && !SUBSTITUTION.test(text.replace(/'[^']*'/g, ""))) return { kind: "allow" };
+	if (first.includes("$") || first.includes("`")) return { kind: "ask", reason: PROGRAM_UNKNOWN_REASON };
 	let wrapped = WRAPPERS.has(first) || first === "coproc" || first === "eval";
 	if (wrapped) {
-		// Whatever the wrapper's flags look like, the program is the first git or
-		// jj it wraps. If it names none, a bare `xargs git` can still read one from
-		// stdin, so say so rather than guess.
+		// Whatever the wrapper's flags look like, the git/jj it wraps is the program
+		// to judge. A wrapper that names no git/jj is only a risk when its program is
+		// not written out: a variable or a command string can still reach git.
 		const at = tokens.findIndex((token, index) => index > start && isCall(token));
-		if (at === -1) return first === "eval" ? { kind: "allow" } : { kind: "ask", reason: UNCLEAR_REASON };
+		if (at === -1) {
+			if (first === "eval") return { kind: "allow" };
+			const split = splitStringPayload(tokens, start);
+			if (split !== null) return classifySegment(split);
+			const rest = first === "coproc" ? coprocBody(tokens, start) : tokens.slice(start);
+			const program = stripWrappers(rest)[0];
+			return program === undefined || !HIDDEN_PROGRAM.test(program)
+				? { kind: "allow" }
+				: { kind: "ask", reason: PROGRAM_UNKNOWN_REASON };
+		}
 		start = at;
 	}
 	const call = pastGlobalFlags(tokens.slice(start));
 	const [program, subcommand = "", ...rest] = call;
 	const name = basename(program ?? "");
 	if (name === "git") {
-		if (!subcommand && wrapped) return { kind: "ask", reason: UNCLEAR_REASON };
+		if (!subcommand && wrapped) {
+			// Only `xargs` turns stdin into the wrapped command's arguments, so only
+			// it can supply the subcommand; `time git` or `command -v git` cannot
+			// write anything. A chain that hides its program could hold `xargs`.
+			const chain = tokens.slice(0, start);
+			const readsStdin = chain.some((token) => basename(token) === "xargs");
+			const hidden = chain.some((token) => !token.startsWith("-") && HIDDEN_PROGRAM.test(token));
+			if (readsStdin) return { kind: "ask", reason: WRAPPED_GIT_REASON };
+			if (hidden) return { kind: "ask", reason: PROGRAM_UNKNOWN_REASON };
+			return { kind: "allow" };
+		}
 		return classifyGit(subcommand, rest);
 	}
 	if (name === "jj") {
@@ -705,8 +730,55 @@ function combine(named: string[]): string | null | undefined {
 /** A git write hidden in `find -exec` names its own command after the flag. */
 const EXEC_HIDES_GIT = /(?:^|\s)-exec(?:dir)?\s+[^;|&]*\b(?:[\w./-]*\/)?git\b/;
 
+/** The command an `env -S` / `--split-string` carries, or null. The split
+ *  string is env's own argv, so it is judged as `env <string> <rest>`. */
+function splitStringPayload(tokens: string[], start: number): string | null {
+	if (basename(tokens[start] ?? "") !== "env") return null;
+	for (let index = start + 1; index < tokens.length; index++) {
+		const token = tokens[index];
+		if (!token.startsWith("-")) break;
+		const [name, inline] = splitFlag(token);
+		if (name === "-S" || name === "--split-string") {
+			const value = inline ?? tokens[index + 1];
+			if (value === undefined) return null;
+			const rest = inline !== undefined ? tokens.slice(index + 1) : tokens.slice(index + 2);
+			return ["env", value, ...rest].join(" ");
+		}
+		if (WRAPPER_ARG_FLAGS.env.has(name) && inline === undefined) index++;
+	}
+	return null;
+}
+
+/** `coproc [NAME] command`: the body without bash's optional job name, so the
+ *  command is what the caller judges. */
+function coprocBody(tokens: string[], start: number): string[] {
+	const body = tokens.slice(start + 1);
+	const named =
+		body.length > 1 &&
+		/^[A-Za-z_][A-Za-z0-9_]*$/.test(body[0]) &&
+		!WRAPPERS.has(body[0]) &&
+		!body[1].startsWith("-");
+	return named ? body.slice(1) : body;
+}
+
+/** A whole segment that only assigns a variable runs no program of its own. */
+const ASSIGNMENT_ONLY = /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s"']*)$/;
+/** A substitution the splitter did not turn into a segment of its own. */
+const SUBSTITUTION = /\$\(|`/;
+/** A program that is not a plain, written-out name: a variable or a command string. */
+const HIDDEN_PROGRAM = /[\s$`]/;
+
 const UNCLEAR_REASON =
 	"Cannot tell which directory this runs in: a directory change could not be read, and a git write may land in a jj checkout. Run the change as its own command, or confirm.";
+
+const PROGRAM_UNKNOWN_REASON =
+	"The program this runs is not written out (a variable or a command string), so a git write cannot be ruled out. Name the program, or confirm.";
+
+const WRAPPED_GIT_REASON =
+	"`xargs` runs `git` with no subcommand, so the subcommand can come from stdin (e.g. `echo add | xargs git`). Name the subcommand, or confirm.";
+
+const EXEC_REASON =
+	"`find -exec` runs git once per match, and the guard cannot tell what each run does. Run it as its own command, or confirm.";
 
 /** Decide what to do with a command run in `cwd`: judge each segment by the
  *  directory it will actually run in, following any `cd` ahead of it and any
@@ -727,13 +799,13 @@ export function decide(command: string, cwd: string): Decision {
 		const hidesGit = EXEC_HIDES_GIT.test(segment.command);
 		if (findJjRoot(dir) !== null) {
 			if (classified.kind === "deny") return classified;
-			if (hidesGit) return { kind: "ask", reason: UNCLEAR_REASON };
+			if (hidesGit) return { kind: "ask", reason: EXEC_REASON };
 			if (classified.kind === "ask") decision = classified;
 			continue;
 		}
 		if (classified.kind !== "allow" && segment.uncertain) return { kind: "ask", reason: UNCLEAR_REASON };
 		if (classified.kind === "allow" && hidesGit) {
-			return { kind: "ask", reason: UNCLEAR_REASON };
+			return { kind: "ask", reason: EXEC_REASON };
 		}
 	}
 	return decision;

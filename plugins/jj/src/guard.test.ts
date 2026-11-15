@@ -387,7 +387,7 @@ describe("review round three: quoting, braces and wrappers", () => {
     expect(danger("time -o build.log git commit -m x")).toBe("deny");
   });
 
-  it("asks about a wrapper whose program comes from stdin", () => {
+  it("asks about a wrapped git whose subcommand comes from stdin", () => {
     expect(danger("echo add | xargs git")).toBe("ask");
   });
 
@@ -506,5 +506,108 @@ describe("extended mutators", () => {
     expect(classifyCommand("git branch -m old new").kind).toBe("deny");
     expect(classifyCommand("git branch -f feature main").kind).toBe("deny");
     expect(classifyCommand("git branch --track feature origin/main").kind).toBe("deny");
+  });
+});
+
+describe("review fixes: quiet wrappers and assignment fragments", () => {
+  const jjRepo = mkRepo(true);
+  const gitRepo = mkRepo(false);
+  const danger = (command: string) => decide(command, jjRepo);
+
+  it("allows a wrapper whose program is written out", () => {
+    const commands = [
+      "pgrep -x noido | xargs -r kill -INT",
+      "time cargo test 2>&1 | tail -5",
+      "env FOO=1 cargo build",
+      "nohup ./server &",
+      "command -v bun",
+      "timeout 5 ./server",
+      "sudo -u root cargo test",
+      "watch -n 1 cargo test",
+      "command -v git",
+      "time git",
+    ];
+    for (const command of commands) {
+      expect([command, danger(command).kind]).toEqual([command, "allow"]);
+    }
+  });
+
+  it("still asks when a wrapper hides the program", () => {
+    const commands = [
+      "nohup $CMD &",
+      'time "$CMD" build',
+      "watch -n 1 'git add .'",
+      "xargs $PROG foo",
+      "coproc $CMD",
+      "echo add | time xargs git",
+    ];
+    for (const command of commands) {
+      expect([command, danger(command).kind]).toEqual([command, "ask"]);
+    }
+  });
+
+  it("allows the assignment fragment an unquoted substitution leaves behind", () => {
+    expect(danger("pid=$(pgrep -x noido | head -1); echo $pid").kind).toBe("allow");
+    expect(danger("dir=$HOME/src; ls $dir").kind).toBe("allow");
+  });
+
+  it("still judges the command inside an unquoted substitution", () => {
+    expect(danger("pid=$(git add .)").kind).toBe("deny");
+  });
+
+  it("still asks about a substitution hidden in a quoted assignment", () => {
+    // `out="$(git add .)"` is stripped whole by ENV_ASSIGNMENTS, a pre-existing
+    // gap; this pins the value the assignment guard does see.
+    expect(danger('x="$(git)"').kind).toBe("ask");
+  });
+
+  it("keeps the wrapped-git and find -exec asks", () => {
+    expect(danger("echo add | xargs git").kind).toBe("ask");
+    expect(danger("$GIT add x").kind).toBe("ask");
+    expect(danger("find . -name '*.md' -exec git add {} \\;").kind).toBe("ask");
+  });
+
+  it("walks the command an env split string carries", () => {
+    expect(danger("env -S 'git add .'").kind).toBe("deny");
+    expect(danger("env --split-string='git add .'").kind).toBe("deny");
+    expect(danger("env -Sgit add .").kind).toBe("deny");
+    expect(danger("env -S 'cargo build'").kind).toBe("allow");
+  });
+
+  it("skips the coproc name but not a hidden program", () => {
+    expect(danger("coproc JOBS $GITCMD").kind).toBe("ask");
+    expect(danger("coproc git add x").kind).toBe("deny");
+  });
+
+  it("asks when a hidden program precedes a bare wrapped git", () => {
+    expect(danger("nohup $CMD git").kind).toBe("ask");
+  });
+
+  it("keeps the program behind a time format flag", () => {
+    expect(danger("time -f 'real %E' cargo test").kind).toBe("allow");
+  });
+
+  it("treats backticks in single quotes as data", () => {
+    expect(danger("x='`ls`'").kind).toBe("allow");
+  });
+
+  it("names the actual uncertainty in each reason", () => {
+    const hidden = decide("nohup $CMD &", jjRepo);
+    expect(hidden.kind).toBe("ask");
+    if (hidden.kind !== "ask") throw new Error("unreachable");
+    expect(hidden.reason).toContain("program");
+    expect(hidden.reason).not.toContain("directory change");
+    expect(decide("echo add | xargs git", jjRepo)).toMatchObject({
+      kind: "ask",
+      reason: expect.stringContaining("subcommand"),
+    });
+    expect(decide("find . -name '*.md' -exec git log {} \\;", jjRepo)).toMatchObject({
+      kind: "ask",
+      reason: expect.stringContaining("-exec"),
+    });
+    expect(decide("cd $DIR && git add x", gitRepo)).toMatchObject({
+      kind: "ask",
+      reason: expect.stringContaining("directory change"),
+    });
   });
 });
