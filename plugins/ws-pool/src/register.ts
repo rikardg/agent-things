@@ -1,5 +1,6 @@
-import { basename } from "node:path";
-import { parseCheck, parseState, resolvePath, type RunWs } from "./ws.ts";
+import { basename, join } from "node:path";
+import { homedir } from "node:os";
+import { parseCheck, parseState, resolvePath, type RunWs, type StateInfo } from "./ws.ts";
 
 export interface FactoryTool {
   description: string;
@@ -67,12 +68,63 @@ const controlPlaneGuidance = (primary: string) =>
 const guardReason = (path: string, primary: string) =>
   `${path} is in ${primary}, the user's control plane; agents do not edit there. Call EnterWorktree with a short task name and make the edit in the pool workspace it gives you.`;
 
+// A write, or a cd, into a pool workspace this session does not hold. The
+// state query is read-only: a free workspace is still not ours until
+// EnterWorktree leases it.
+const workspaceBlock = (state: StateInfo | null, path: string): { block: true; reason: string } | undefined => {
+  if (!state) return undefined;
+  const workspace = basename(state.path);
+  if (state.state === "free") {
+    return { block: true, reason: `${path} is in pool workspace ${workspace}, which this session does not hold. Call EnterWorktree with a short task name to lease a workspace; if the user wants you to edit it, ask them.` };
+  }
+  if (state.state === "other") {
+    return { block: true, reason: state.message ?? `${path} is in pool workspace ${workspace}, which another session holds. Do not edit, build, or run jj there. Note the change ID of your work (jj log), then call EnterWorktree with a short task name to get a new workspace.` };
+  }
+  if (state.state === "gone") {
+    return { block: true, reason: `${path} is in pool workspace ${workspace}, which no longer exists. Call EnterWorktree with a short task name to get a new workspace.` };
+  }
+  return undefined;
+};
+
+// `cd`/`pushd` at a command position, with optional flags. Deliberately
+// lexical: it misses targets reached through eval or an unparsed script, so
+// this is a guard rail, not a sandbox.
+const CD_TARGET = /(?:^|[;&|()\n])\s*(?:builtin\s+)?(?:cd|pushd)\s+(?:(?:--?[A-Za-z]+|--)\s+)*(?:"([^"]*)"|'([^']*)'|([^\s;&|()]+))/g;
+const cdTargets = (command: string): string[] => {
+  const targets: string[] = [];
+  for (const match of command.matchAll(CD_TARGET)) {
+    const target = match[1] ?? match[2] ?? match[3];
+    if (target !== undefined) targets.push(target);
+  }
+  return targets;
+};
+
 export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
   let active: string | null = null;
   let disabled = false;
   let lastTouch = 0;
 
   const effectiveCwd = (ctx: SessionContext) => active ?? ctx.sessionManager.getCwd();
+  const stateArgs = (ctx: SessionContext, path: string) => ["state", "--path", path, "--session", ctx.sessionManager.getSessionId(), "--pid", String(process.pid)];
+  const cdBlock = async (command: string, ctx: SessionContext): Promise<{ block: true; reason: string } | undefined> => {
+    const cwd = effectiveCwd(ctx);
+    for (const target of cdTargets(command)) {
+      if (target === "-") continue;
+      let abs: string;
+      if (target === "~" || target === "$HOME" || target === "${HOME}") abs = homedir();
+      else if (target.startsWith("~/")) abs = join(homedir(), target.slice(2));
+      else if (target.startsWith("$HOME/")) abs = join(homedir(), target.slice(6));
+      else if (target.startsWith("${HOME}/")) abs = join(homedir(), target.slice(8));
+      else if (target.startsWith("~") || target.startsWith("$") || target.includes("$(") || target.includes("`")) {
+        return { block: true, reason: `Could not verify the cd target ${target}; run the command without cd, or ask the user.` };
+      } else {
+        abs = resolvePath(cwd, target);
+      }
+      const blocked = workspaceBlock(parseState((await deps.runWs(stateArgs(ctx, abs))).stdout), abs);
+      if (blocked) return blocked;
+    }
+    return undefined;
+  };
   const showStatus = (ctx: SessionContext) => {
     const theme = ctx.ui?.theme;
     const paint = (color: string, text: string) => (theme ? theme.fg(color, text) : text);
@@ -215,7 +267,7 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
     if (!active && !warned) {
       const last = lastWorkspace(ctx);
       if (last) {
-        const state = parseState((await deps.runWs(["-C", last, "state", "--path", last, "--session", ctx.sessionManager.getSessionId(), "--pid", String(process.pid)])).stdout);
+        const state = parseState((await deps.runWs(["state", "--path", last, "--session", ctx.sessionManager.getSessionId(), "--pid", String(process.pid)])).stdout);
         if (state?.state === "other") {
           pi.sendMessage({ customType: "ws-pool-reassigned", content: state.message ?? "", display: true }, { deliverAs: "nextTurn" });
           warned = true;
@@ -248,21 +300,28 @@ export function register(pi: ExtensionAPI, deps: WsPoolDeps): void {
     showStatus(ctx);
   });
 
-  pi.on("tool_call", async (event: { toolName: string; input?: { path?: unknown } }, ctx: SessionContext) => {
+  pi.on("tool_call", async (event: { toolName: string; input?: { path?: unknown; command?: unknown } }, ctx: SessionContext) => {
     if (disabled) return;
     const now = deps.now();
     if (active && now - lastTouch > 60_000) {
       lastTouch = now;
       await deps.runWs(leaseArgs(ctx, "touch"));
     }
+    if (event.toolName === "bash") {
+      const command = event.input?.command;
+      if (typeof command !== "string") return;
+      return cdBlock(command, ctx);
+    }
     if (event.toolName !== "write" && event.toolName !== "edit") return;
     const raw = event.input?.path;
     if (typeof raw !== "string") return;
     const path = resolvePath(effectiveCwd(ctx), raw);
+    if (active && (path === active || path.startsWith(`${active}/`))) return;
     if ((await deps.runWs(["is-primary", "--path", path])).code === 0) {
       const primary = (await deps.runWs(["-C", path, "primary"])).stdout.trim() || "the control plane";
       return { block: true, reason: guardReason(path, primary) };
     }
+    return workspaceBlock(parseState((await deps.runWs(stateArgs(ctx, path))).stdout), path);
   });
 
   pi.on("session_shutdown", async (event: { reason: string }, ctx: SessionContext) => {

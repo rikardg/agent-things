@@ -636,6 +636,10 @@ cmd_state() {
     esac
   done
   [[ -n $target ]] || die "state requires --path"
+  if ! find_pool "$target"; then
+    jq -n --arg p "$target" --arg s outside '{workspace:"",path:$p,state:$s}'
+    return 0
+  fi
   local name= out_path=$target state=outside msg=
   if is_primary_path "$target"; then
     :
@@ -810,7 +814,7 @@ main() {
     print -r -- "$EPOCHREALTIME $cmd CLAUDE_PID=${CLAUDE_PID:-} session=${CLAUDE_CODE_SESSION_ID:-} cwd=$PWD" >> $WS_DEBUG_LOG
   (( $# )) && shift
   case $cmd in
-    claim|ls|list|release|hold|held|touch|add|rm|remove|park|primary|lease-path|state) need_pool ;;
+    claim|ls|list|release|hold|held|touch|add|rm|remove|park|primary|lease-path) need_pool ;;
   esac
   case $cmd in
     -h|--help|help) usage ;;

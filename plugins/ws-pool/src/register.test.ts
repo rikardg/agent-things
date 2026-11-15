@@ -192,10 +192,70 @@ test("guard blocks a relative edit from the primary", async () => {
 });
 
 test("guard allows an edit outside the primary", async () => {
-  const { handlers } = harness([{ code: 1 }]);
+  const { handlers } = harness([{ code: 1 }, { stdout: '{"workspace":"","path":"/elsewhere/f.ts","state":"outside"}\n' }]);
   const out = await (handlers.get("tool_call")![0] as Function)(
     { type: "tool_call", toolName: "edit", input: { path: "/ws/repo-2/f.ts" } }, c("/primary"));
   assert.equal(out, undefined);
+});
+
+test("guard blocks an edit in a free pool workspace", async () => {
+  const { handlers } = harness([{ code: 1 }, { stdout: '{"workspace":"repo-2","path":"/ws/repo-2","state":"free"}\n' }]);
+  const out = await (handlers.get("tool_call")![0] as Function)(
+    { type: "tool_call", toolName: "edit", input: { path: "/ws/repo-2/f.ts" } }, c("/primary"));
+  assert.equal(out.block, true);
+  assert.match(out.reason, /does not hold/);
+});
+
+test("guard blocks an edit in a reassigned workspace", async () => {
+  const { handlers } = harness([{ code: 1 }, { stdout: '{"workspace":"repo-2","path":"/ws/repo-2","state":"other","message":"taken"}\n' }]);
+  const out = await (handlers.get("tool_call")![0] as Function)(
+    { type: "tool_call", toolName: "edit", input: { path: "/ws/repo-2/f.ts" } }, c("/primary"));
+  assert.equal(out.block, true);
+  assert.equal(out.reason, "taken");
+});
+
+test("guard allows an edit in the active workspace without querying", async () => {
+  nowMs = 0;
+  const h = harness([{ stdout: "/ws/repo-2\n" }]);
+  await h.tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary"));
+  const before = h.calls.length;
+  const out = await (h.handlers.get("tool_call")![0] as Function)(
+    { type: "tool_call", toolName: "edit", input: { path: "/ws/repo-2/f.ts" } }, c("/primary"));
+  assert.equal(out, undefined);
+  assert.equal(h.calls.length, before);
+});
+
+test("guard blocks cd into a workspace this session does not hold", async () => {
+  const { handlers } = harness([{ stdout: '{"workspace":"repo-2","path":"/ws/repo-2","state":"other","message":"taken"}\n' }]);
+  const out = await (handlers.get("tool_call")![0] as Function)(
+    { type: "tool_call", toolName: "bash", input: { command: "cd /ws/repo-2 && jj st" } }, c("/primary"));
+  assert.equal(out.block, true);
+  assert.equal(out.reason, "taken");
+});
+
+test("guard allows cd inside the active workspace", async () => {
+  nowMs = 0;
+  const h = harness([{ stdout: "/ws/repo-2\n" }, { stdout: '{"workspace":"repo-2","path":"/ws/repo-2/sub","state":"held"}\n' }]);
+  await h.tools.get("EnterWorktree").execute("id", { name: "x" }, undefined, undefined, c("/primary"));
+  const out = await (h.handlers.get("tool_call")![0] as Function)(
+    { type: "tool_call", toolName: "bash", input: { command: "cd sub && ls" } }, c("/primary"));
+  assert.equal(out, undefined);
+});
+
+test("guard leaves absolute-path reads alone", async () => {
+  const { handlers, calls } = harness([]);
+  const out = await (handlers.get("tool_call")![0] as Function)(
+    { type: "tool_call", toolName: "bash", input: { command: "jj log -R /ws/repo-2" } }, c("/primary"));
+  assert.equal(out, undefined);
+  assert.equal(calls.length, 0);
+});
+
+test("guard blocks an unresolvable cd target", async () => {
+  const { handlers } = harness([]);
+  const out = await (handlers.get("tool_call")![0] as Function)(
+    { type: "tool_call", toolName: "bash", input: { command: "cd $DIR && ls" } }, c("/primary"));
+  assert.equal(out.block, true);
+  assert.match(out.reason, /Could not verify/);
 });
 
 test("session_shutdown releases on quit", async () => {
