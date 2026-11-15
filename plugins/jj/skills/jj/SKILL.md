@@ -21,7 +21,7 @@ creation and branch deletion are refused.
 | `git commit -m <msg>` | `jj commit -m <msg>` (describe `@`, then start a new `@`) |
 | `git checkout -b <name>` | `jj bookmark create <name>` |
 | `git push` / `git pull` | `jj git push` / `jj git fetch` (a fetch asks first) |
-| `git rebase -i` / fixup | `jj squash`, `jj split`, `jj describe -r` |
+| `git rebase -i` / fixup | `jj squash`, `jj split`, `jj describe -r` (check `conflicts()` after a squash) |
 | `git add` | nothing: jj snapshots the working copy on every command |
 
 ## Committing is not describing
@@ -69,10 +69,34 @@ Work from the bottom of the stack upward:
 2. Edit the conflicted file(s). The markers are jj's diff style:
    `<<<<<<< destination`, `||||||| base`, `=======`, `>>>>>>> rebased revision`.
 3. `jj squash` the resolution into the original change.
-4. Continue to the next conflicted change; stop when `jj st` reports none.
+4. Continue to the next conflicted change; stop when
+   `jj log -r 'conflicts() & ::@'` is empty. `jj st` only looks at `@`.
 5. Leave the empty working-copy commit back on top of the branch:
    `jj new <tip>`. The working tree is then the tip's tree, so one build or
    test run exercises every commit's combined result.
+
+## Squashing can leave a conflict behind
+
+`jj squash --from <fixup> --into <target>` applies the fixup to the target.
+If the fixup was written against a later revision's content, the target can
+become conflicted; jj prints `New conflicts appeared in N commits` and
+carries on. The tip can still be clean: a descendant may already carry the
+resolution, so `jj st` and `jj resolve --list` at `@` report nothing while
+markers sit below. The squash can also leave the source behind as a
+sibling, its content duplicated.
+
+Ask jj, not the working copy:
+
+- `jj log -r 'conflicts() & ::@'` — conflicted revisions in this stack.
+- `jj log -r <source>` / `jj diff -r <source>` — did the source survive
+  the squash? If so, `jj abandon` it.
+- `jj resolve --list -r <rev>` — which files conflict in one revision.
+
+The general repair is the workflow above: `jj new <conflicted>`, edit the
+markers, `jj squash`. If a descendant's tree already is the resolution,
+`jj squash --from <descendant> --into <conflicted>` also works, but it
+brings that descendant's other changes with it. `jj op log` / `jj op
+restore` has every earlier state.
 
 ## `jj run` across revisions
 
