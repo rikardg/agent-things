@@ -24,7 +24,6 @@ function realOrSelf(path: string): string {
 	}
 }
 
-const ENV_ASSIGNMENTS = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S*)\s+)+/;
 const LEADING_CD = /^cd\s+\S+\s*/;
 const HEREDOC_START = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/;
 const INTERPRETERS = new Set([
@@ -72,10 +71,128 @@ function stripHeredocs(command: string): string {
  *  subshell opener from a plain chain. */
 interface Part { text: string; sep: string }
 
+/** Index just past the quoted string starting at `index` (the quote char). */
+function skipQuoted(text: string, index: number, quote: string): number {
+	for (let i = index + 1; i < text.length; i++) {
+		if (text[i] === "\\" && quote !== "'") {
+			i++;
+			continue;
+		}
+		if (text[i] === quote) return i + 1;
+	}
+	return text.length;
+}
+
+/** Index just past a backtick substitution starting at `index`. */
+function skipBacktick(text: string, index: number): number {
+	for (let i = index + 1; i < text.length; i++) {
+		if (text[i] === "\\") {
+			i++;
+			continue;
+		}
+		if (text[i] === "`") return i + 1;
+	}
+	return text.length;
+}
+
+/** Index just past the parenthesized span starting at `open` (a `(`). Quotes
+ *  inside are data, so the `)` in `"$( … ")"` does not close the span. */
+function skipParens(text: string, open: number): number {
+	let depth = 0;
+	for (let i = open; i < text.length; i++) {
+		const char = text[i];
+		if (char === "\\") {
+			i++;
+			continue;
+		}
+		if (char === "'") {
+			i = skipQuoted(text, i, "'") - 1;
+			continue;
+		}
+		if (char === '"') {
+			i = skipDouble(text, i) - 1;
+			continue;
+		}
+		if (char === "`") {
+			i = skipBacktick(text, i) - 1;
+			continue;
+		}
+		if (char === "$" && text[i + 1] === "{") {
+			i = skipBraced(text, i + 1) - 1;
+			continue;
+		}
+		if (char === "(") depth++;
+		else if (char === ")") {
+			depth--;
+			if (depth === 0) return i + 1;
+		}
+	}
+	return text.length;
+}
+
+/** Index just past a double-quoted string starting at `index`. Substitutions
+ *  inside it are skipped whole: their quotes do not close the outer string. */
+function skipDouble(text: string, index: number): number {
+	for (let i = index + 1; i < text.length; i++) {
+		const char = text[i];
+		if (char === "\\") {
+			i++;
+			continue;
+		}
+		if (char === "`") {
+			i = skipBacktick(text, i) - 1;
+			continue;
+		}
+		if (char === "$" && text[i + 1] === "(") {
+			i = skipParens(text, i + 1) - 1;
+			continue;
+		}
+		if (char === "$" && text[i + 1] === "{") {
+			i = skipBraced(text, i + 1) - 1;
+			continue;
+		}
+		if (char === '"') return i + 1;
+	}
+	return text.length;
+}
+
+/** Index just past a `${ … }` expansion starting at `open` (a `{`). */
+function skipBraced(text: string, open: number): number {
+	let depth = 0;
+	for (let i = open; i < text.length; i++) {
+		const char = text[i];
+		if (char === "\\") {
+			i++;
+			continue;
+		}
+		if (char === "'") {
+			i = skipQuoted(text, i, "'") - 1;
+			continue;
+		}
+		if (char === '"') {
+			i = skipDouble(text, i) - 1;
+			continue;
+		}
+		if (char === "`") {
+			i = skipBacktick(text, i) - 1;
+			continue;
+		}
+		if (char === "$" && text[i + 1] === "(") {
+			i = skipParens(text, i + 1) - 1;
+			continue;
+		}
+		if (char === "{") depth++;
+		else if (char === "}") {
+			depth--;
+			if (depth === 0) return i + 1;
+		}
+	}
+	return text.length;
+}
+
 function splitTopLevel(command: string): Part[] {
 	const parts: Part[] = [];
 	let current = "";
-	let quote: string | null = null;
 	const push = (sep: string) => {
 		parts.push({ text: current, sep });
 		current = "";
@@ -83,18 +200,30 @@ function splitTopLevel(command: string): Part[] {
 
 	for (let i = 0; i < command.length; i++) {
 		const char = command[i];
-		if (quote) {
-			current += char;
-			if (char === quote) quote = null;
-			continue;
-		}
-		if (char === '"' || char === "'" || char === "`") {
-			quote = char;
-			current += char;
-			continue;
-		}
 		if (char === "\\" && i + 1 < command.length) {
 			current += char + command[++i];
+			continue;
+		}
+		// Quoted text and substitutions are data: a `;` or a paren inside them
+		// is not a separator, and a `"` inside `$( … )` does not end the string.
+		// The commands inside a substitution are judged on their own later.
+		if (char === "'" || char === '"' || char === "`") {
+			const end =
+				char === "'" ? skipQuoted(command, i, "'") : char === '"' ? skipDouble(command, i) : skipBacktick(command, i);
+			current += command.slice(i, end);
+			i = end - 1;
+			continue;
+		}
+		if (char === "$" && command[i + 1] === "(") {
+			const end = skipParens(command, i + 1);
+			current += command.slice(i, end);
+			i = end - 1;
+			continue;
+		}
+		if (char === "$" && command[i + 1] === "{") {
+			const end = skipBraced(command, i + 1);
+			current += command.slice(i, end);
+			i = end - 1;
 			continue;
 		}
 		const next = command[i + 1];
@@ -144,10 +273,10 @@ function splitTopLevel(command: string): Part[] {
 export function splitCommands(command: string): string[] {
 	const segments: string[] = [];
 	for (const part of splitTopLevel(stripHeredocs(joinContinuations(command)))) {
-		const segment = part.text.trim().replace(ENV_ASSIGNMENTS, "").replace(LEADING_CD, "").trim();
-		if (!segment) continue;
-		segments.push(segment);
-		for (const inner of innerPayloads(segment)) segments.push(...splitCommands(inner));
+		const raw = part.text.trim();
+		const segment = stripEnvAssignments(raw).replace(LEADING_CD, "").trim();
+		if (segment) segments.push(segment);
+		for (const inner of innerPayloads(raw)) segments.push(...splitCommands(inner));
 	}
 	return segments;
 }
@@ -160,6 +289,112 @@ const UNCONDITIONAL_PREFIX = /^(?:\{|\}|!)\s*/;
 /** Rejoin a line the shell would continue: a backslash before the newline. */
 function joinContinuations(command: string): string {
 	return command.replace(/\\\n/g, "");
+}
+
+const ASSIGNMENT_NAME = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/** A substitution as written, with the command text it carries. */
+interface Substitution { start: number; end: number; payload: string }
+
+/** The `$( … )` and backtick spans of a command, in order, as a shell would run
+ *  them. Nothing inside single quotes is a substitution; inside double quotes
+ *  the substitutions still run. */
+function substitutions(text: string): Substitution[] {
+	const found: Substitution[] = [];
+	for (let i = 0; i < text.length; i++) {
+		const char = text[i];
+		if (char === "\\") {
+			i++;
+			continue;
+		}
+		if (char === "'") {
+			i = skipQuoted(text, i, "'") - 1;
+			continue;
+		}
+		if (char === "`") {
+			const end = skipBacktick(text, i);
+			const closed = text[end - 1] === "`";
+			found.push({ start: i, end, payload: text.slice(i + 1, closed ? end - 1 : end) });
+			i = end - 1;
+			continue;
+		}
+		if (char === "$" && text[i + 1] === "(") {
+			const end = skipParens(text, i + 1);
+			const closed = text[end - 1] === ")";
+			found.push({ start: i, end, payload: text.slice(i + 2, closed ? end - 1 : end) });
+			i = end - 1;
+		}
+	}
+	return found;
+}
+
+/** `text` with each substitution blanked to one word, for the checks that ask
+ *  what the program is: a substitution is a word, not a separator. */
+function blankSubstitutions(text: string): string {
+	let blanked = "";
+	let at = 0;
+	for (const sub of substitutions(text)) {
+		blanked += text.slice(at, sub.start) + "__substitution__";
+		at = sub.end;
+	}
+	return blanked + text.slice(at);
+}
+
+/** Index just past one shell word: quotes and substitutions included, an
+ *  unquoted separator ending it. */
+function skipWord(text: string, index: number): number {
+	for (let i = index; i < text.length; i++) {
+		const char = text[i];
+		if (char === "\\") {
+			i++;
+			continue;
+		}
+		if (char === "'") {
+			i = skipQuoted(text, i, "'") - 1;
+			continue;
+		}
+		if (char === '"') {
+			i = skipDouble(text, i) - 1;
+			continue;
+		}
+		if (char === "`") {
+			i = skipBacktick(text, i) - 1;
+			continue;
+		}
+		if (char === "$" && text[i + 1] === "(") {
+			i = skipParens(text, i + 1) - 1;
+			continue;
+		}
+		if (char === "$" && text[i + 1] === "{") {
+			i = skipBraced(text, i + 1) - 1;
+			continue;
+		}
+		if (/[\s;|&()<>]/.test(char)) return i;
+	}
+	return text.length;
+}
+
+/** Drop the `NAME=value ` prefixes of a command, leaving the program. A quote
+ *  or substitution in the value ends the word, not the assignment, so
+ *  `x="$(git add .)"` is one assignment and never `x="$(git ` + `add .)"`. */
+function stripEnvAssignments(text: string): string {
+	let index = 0;
+	for (;;) {
+		const match = ASSIGNMENT_NAME.exec(text.slice(index));
+		if (!match) break;
+		const end = skipWord(text, index + match[0].length);
+		if (end >= text.length || !/\s/.test(text[end])) break;
+		index = end;
+		while (index < text.length && /\s/.test(text[index])) index++;
+	}
+	return text.slice(index);
+}
+
+/** A segment that only assigns a variable runs no program of its own; the
+ *  commands its substitutions carry are judged separately. */
+function isBareAssignment(text: string): boolean {
+	const match = ASSIGNMENT_NAME.exec(text);
+	return match !== null && skipWord(text, match[0].length) >= text.length;
 }
 
 /** Text with quoted spans blanked, so a `cd` inside a string is not read as one. */
@@ -232,11 +467,12 @@ function shellPayload(text: string): string | null {
 /** The command text a wrapper embeds: `sh -c ...`, `eval ...` and backticks. */
 function innerPayloads(text: string): string[] {
 	const payloads: string[] = [];
-	const shell = shellPayload(text);
+	const cleaned = stripEnvAssignments(text);
+	const shell = shellPayload(cleaned);
 	if (shell !== null) payloads.push(shell);
-	const tokens = stripWrappers(tokenize(text));
+	const tokens = stripWrappers(tokenize(cleaned));
 	if (basename(tokens[0] ?? "") === "eval" && tokens.length > 1) payloads.push(tokens.slice(1).join(" "));
-	for (const match of text.matchAll(/`([^`]*)`/g)) payloads.push(match[1]);
+	for (const sub of substitutions(text)) payloads.push(sub.payload);
 	return payloads;
 }
 
@@ -283,7 +519,7 @@ export function splitCommandsWithDirs(command: string, cwd: string): Segment[] {
 	for (let index = 0; index < parts.length; index++) {
 		const part = parts[index];
 		const raw = part.text.trim();
-		const plain = raw.replace(ENV_ASSIGNMENTS, "").trim();
+		const plain = stripEnvAssignments(raw).trim();
 		if (plain) {
 			let text = plain;
 			while (UNCONDITIONAL_PREFIX.test(text)) text = text.replace(UNCONDITIONAL_PREFIX, "");
@@ -313,7 +549,7 @@ export function splitCommandsWithDirs(command: string, cwd: string): Segment[] {
 				if (CD_WORD.test(unquoted(body))) uncertain = true;
 				const dir = wrapperCwd === undefined ? here : (wrapperCwd ?? here);
 				segments.push({ command: plain, cwd: dir, uncertain: uncertain || wrapperCwd === null, raw });
-				for (const inner of innerPayloads(plain)) {
+				for (const inner of innerPayloads(raw)) {
 					const nested = splitCommandsWithDirs(inner, dir);
 					segments.push(...nested.map((s) => ({ ...s, uncertain: s.uncertain || uncertain })));
 				}
@@ -576,15 +812,15 @@ function classifySegment(segment: string): Decision {
 		if (next === text) break;
 		text = next;
 	}
-	const tokens = tokenize(text).filter(Boolean);
+	// Substitutions run as their own commands, which the caller judges; here
+	// they are one word, so `x="$(date)"` is an assignment, not a hidden program.
+	const readable = blankSubstitutions(text);
+	if (isBareAssignment(readable)) return { kind: "allow" };
+	const tokens = tokenize(readable).filter(Boolean);
 	// A leading redirection is not the program: `>/dev/null git add x`.
 	let start = 0;
 	while (start < tokens.length && /^\d*[<>]/.test(tokens[start])) start++;
 	const first = basename(tokens[start] ?? "");
-	// A bare assignment is no program: `x=$(...)` is split at the paren, and the
-	// fragment `x=$` must not read as one — unless the value hides a substitution
-	// the splitter did not expose. Single quotes make one literal.
-	if (ASSIGNMENT_ONLY.test(text) && !SUBSTITUTION.test(text.replace(/'[^']*'/g, ""))) return { kind: "allow" };
 	if (first.includes("$") || first.includes("`")) return { kind: "ask", reason: PROGRAM_UNKNOWN_REASON };
 	let wrapped = WRAPPERS.has(first) || first === "coproc" || first === "eval";
 	if (wrapped) {
@@ -766,10 +1002,6 @@ function coprocBody(tokens: string[], start: number): string[] {
 	return named ? body.slice(1) : body;
 }
 
-/** A whole segment that only assigns a variable runs no program of its own. */
-const ASSIGNMENT_ONLY = /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s"']*)$/;
-/** A substitution the splitter did not turn into a segment of its own. */
-const SUBSTITUTION = /\$\(|`/;
 /** A program that is not a plain, written-out name: a variable or a command string. */
 const HIDDEN_PROGRAM = /[\s$`]/;
 

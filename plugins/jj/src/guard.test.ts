@@ -560,10 +560,9 @@ describe("review fixes: quiet wrappers and assignment fragments", () => {
     expect(danger("pid=$(git add .)").kind).toBe("deny");
   });
 
-  it("still asks about a substitution hidden in a quoted assignment", () => {
-    // `out="$(git add .)"` is stripped whole by ENV_ASSIGNMENTS, a pre-existing
-    // gap; this pins the value the assignment guard does see.
-    expect(danger('x="$(git)"').kind).toBe("ask");
+  it("judges the command inside a quoted assignment", () => {
+    expect(danger('x="$(git)"').kind).toBe("allow");
+    expect(danger('x="$(git add .)"').kind).toBe("deny");
   });
 
   it("keeps the wrapped-git and find -exec asks", () => {
@@ -614,5 +613,77 @@ describe("review fixes: quiet wrappers and assignment fragments", () => {
       kind: "ask",
       reason: expect.stringContaining("directory change"),
     });
+  });
+});
+
+describe("review fixes: substitutions inside quoted words", () => {
+  const jjRepo = mkRepo(true);
+  const gitRepo = mkRepo(false);
+  const danger = (command: string) => decide(command, jjRepo).kind;
+
+  it("denies a git write inside a quoted substitution", () => {
+    expect(danger('x="$(git add .)"')).toBe("deny");
+    expect(danger('echo "$(git add .)"')).toBe("deny");
+    expect(danger('x="$(echo hi; git commit -m x)"')).toBe("deny");
+  });
+
+  it("denies a git write inside a nested quoted substitution", () => {
+    expect(danger('echo "$(echo "$(git add .)")"')).toBe("deny");
+  });
+
+  it("allows a quoted substitution that runs no git write", () => {
+    expect(danger('x="$(date)"')).toBe("allow");
+    expect(danger('echo "$(date +%s)"')).toBe("allow");
+    expect(danger('url="$(python3 -c "print(1)")"')).toBe("allow");
+  });
+
+  it("judges the substitution by the directory it changes into", () => {
+    expect(decide(`x="$(cd ${gitRepo} && git add .)"`, jjRepo).kind).toBe("allow");
+    expect(decide(`x="$(cd ${jjRepo} && git add .)"`, gitRepo).kind).toBe("deny");
+  });
+
+  it("keeps a loop body out of the program position", () => {
+    // The shape that was declined: an assignment whose value holds a command
+    // substitution with its own quoted argument.
+    const command = [
+      'for p in "a b" "c d"; do',
+      '  url="$base/$(python3 -c "print(1)" "$p")"',
+      '  echo "$p -> $url"',
+      "done",
+    ].join("\n");
+    expect(danger(command)).toBe("allow");
+  });
+
+  it("keeps the declined download probe allowed", () => {
+    const command = [
+      "cd /tmp && mkdir -p mdprobe && cd mdprobe",
+      'base="https://raw.githubusercontent.com/mlschmitt/classic-books-markdown/main"',
+      'for p in "Leo Tolstoy/War and Peace.md" "Various/King James Bible.md"; do',
+      '  url="$base/$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))" "$p")"',
+      '  code=$(curl -sL -o "out.md" -w \'%{http_code} %{size_download}\' "$url")',
+      '  echo "== $p -> HTTP/size: $code"',
+      "  head -c 600 out.md; echo; echo \"---\"",
+      "done",
+      'echo "=== repo README/license"',
+      'curl -sL "https://raw.githubusercontent.com/mlschmitt/classic-books-markdown/main/README.md" | head -40',
+      'echo "=== llm-stack-book LICENSE"',
+      'curl -sL "https://raw.githubusercontent.com/prakashkagitha/llm-stack-book/main/LICENSE" | head -5',
+    ].join("\n");
+    expect(danger(command)).toBe("allow");
+  });
+
+  it("does not split commands on a separator inside a substitution", () => {
+    expect(splitCommands('x="$(f a; b)"')[0]).toBe('x="$(f a; b)"');
+    expect(splitCommands("x=$(f a; b)")[0]).toBe("x=$(f a; b)");
+  });
+
+  it("still denies an unquoted substitution", () => {
+    expect(danger("pid=$(git add .)")).toBe("deny");
+    expect(danger("x=$(git add .) echo hi")).toBe("deny");
+  });
+
+  it("still asks when the program is a variable", () => {
+    expect(danger('"$p"')).toBe("ask");
+    expect(danger('"$p" arg')).toBe("ask");
   });
 });
