@@ -800,6 +800,34 @@ function stripWrappers(tokens: string[]): string[] {
 	return tokens.slice(index);
 }
 
+/** Whether the wrapper chain at `start` ends in `command -v` or `-V`. POSIX
+ *  says the names it is given are looked up, not executed, so a variable
+ *  there cannot reach git — `command -v "$tool"` is a check for a tool, not
+ *  a run of one. `command` without `-v` still runs its program. */
+function looksUpName(tokens: string[], start: number): boolean {
+	let index = start;
+	while (index < tokens.length) {
+		const program = tokens[index].includes("=") ? "" : basename(tokens[index]);
+		if (!WRAPPERS.has(program)) return false;
+		index++;
+		while (index < tokens.length && tokens[index].startsWith("-") && tokens[index] !== "--") {
+			if (program === "command") {
+				// `-p`, `-v` and `-V` take no argument, so `-pv` is a cluster of flags.
+				if (/^-[A-Za-z]*[vV][A-Za-z]*$/.test(tokens[index])) return true;
+				index++;
+				continue;
+			}
+			const [name, inline] = splitFlag(tokens[index]);
+			index += WRAPPER_ARG_FLAGS[program]?.has(name) && inline === undefined ? 2 : 1;
+		}
+		// `command <name>` runs the name; only the -v/-V form is a lookup.
+		if (program === "command") return false;
+		if (program === "timeout" && /^\d+(?:\.\d+)?[smhd]?$/.test(tokens[index] ?? "")) index++;
+		while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index++;
+	}
+	return false;
+}
+
 function classifySegment(segment: string): Decision {
 	let text = segment.trim();
 	for (;;) {
@@ -824,6 +852,9 @@ function classifySegment(segment: string): Decision {
 	if (first.includes("$") || first.includes("`")) return { kind: "ask", reason: PROGRAM_UNKNOWN_REASON };
 	let wrapped = WRAPPERS.has(first) || first === "coproc" || first === "eval";
 	if (wrapped) {
+		// `command -v` prints where a name would be found and runs nothing, so
+		// the names it reads from variables cannot reach git.
+		if (looksUpName(tokens, start)) return { kind: "allow" };
 		// Whatever the wrapper's flags look like, the git/jj it wraps is the program
 		// to judge. A wrapper that names no git/jj is only a risk when its program is
 		// not written out: a variable or a command string can still reach git.

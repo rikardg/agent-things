@@ -537,6 +537,22 @@ describe("review fixes: quiet wrappers and assignment fragments", () => {
     }
   });
 
+  it("allows a wrapper that only looks a name up", () => {
+    const commands = [
+      "command -v $tool",
+      'command -v "$tool"',
+      "command -V $tool",
+      "command -pv $tool",
+      "timeout 5 command -v $tool",
+      "for t in samply perf; do command -v $t >/dev/null || echo missing; done",
+    ];
+    for (const command of commands) {
+      expect([command, danger(command).kind]).toEqual([command, "allow"]);
+    }
+    // A substitution still runs, so a git write inside one is judged on its own.
+    expect(danger("command -v $(git add .)").kind).toBe("deny");
+  });
+
   it("still asks when a wrapper hides the program", () => {
     const commands = [
       "nohup $CMD &",
@@ -545,6 +561,8 @@ describe("review fixes: quiet wrappers and assignment fragments", () => {
       "xargs $PROG foo",
       "coproc $CMD",
       "echo add | time xargs git",
+      "command $PROG",
+      "command -p $PROG",
     ];
     for (const command of commands) {
       expect([command, danger(command).kind]).toEqual([command, "ask"]);
