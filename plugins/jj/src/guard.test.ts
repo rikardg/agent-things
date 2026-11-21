@@ -705,3 +705,41 @@ describe("review fixes: substitutions inside quoted words", () => {
     expect(danger('"$p" arg')).toBe("ask");
   });
 });
+
+describe("fixes: a program the guard cannot read", () => {
+  const jjRepo = mkRepo(true);
+  const danger = (command: string) => decide(command, jjRepo).kind;
+
+  it("asks when a substitution stands where the program goes", () => {
+    expect(danger("$(command -v git) commit -m x")).toBe("ask");
+    expect(danger("$(printf git) add x")).toBe("ask");
+    expect(danger("nohup $(which git) commit")).toBe("ask");
+  });
+
+  it("still allows a substitution in the arguments", () => {
+    expect(danger("cargo build $(pwd)")).toBe("allow");
+    expect(danger("echo $(date)")).toBe("allow");
+    expect(danger("jj log -r $(jj root)")).toBe("allow");
+  });
+
+  it("asks when -exec runs a program held in a variable", () => {
+    expect(danger("find . -name '*.md' -exec $GIT commit {} \\;")).toBe("ask");
+  });
+
+  it("still allows -exec with a literal, harmless program", () => {
+    expect(danger("find . -name '*.md' -exec printf '%s\\n' $HOME \\;")).toBe("allow");
+  });
+
+  it("reads a variable the same command assigned, and judges what it runs", () => {
+    expect(danger("SCC=/tmp/x/scc; $SCC --version")).toBe("allow");
+    expect(danger("dir=/tmp/src; $dir/run.sh")).toBe("allow");
+    expect(danger("GIT=git; $GIT commit -m x")).toBe("deny");
+    expect(danger("G=/usr/bin/git\n$G add .")).toBe("deny");
+  });
+
+  it("still asks about a variable it cannot read", () => {
+    expect(danger("$GIT add x")).toBe("ask");
+    expect(danger("G=$(which git); $G commit")).toBe("ask");
+    expect(danger("GIT='git add'; $GIT")).toBe("ask");
+  });
+});

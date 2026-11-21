@@ -329,12 +329,15 @@ function substitutions(text: string): Substitution[] {
 }
 
 /** `text` with each substitution blanked to one word, for the checks that ask
- *  what the program is: a substitution is a word, not a separator. */
+ *  what the program is: a substitution is a word, not a separator. The `$`
+ *  keeps it reading as a program the guard cannot see, so `$(command -v git)
+ *  commit` asks the way `$GIT commit` does: a substitution is no more readable
+ *  than a variable, and it can name a git write just as well. */
 function blankSubstitutions(text: string): string {
 	let blanked = "";
 	let at = 0;
 	for (const sub of substitutions(text)) {
-		blanked += text.slice(at, sub.start) + "__substitution__";
+		blanked += text.slice(at, sub.start) + "$__substitution__";
 		at = sub.end;
 	}
 	return blanked + text.slice(at);
@@ -999,8 +1002,9 @@ function combine(named: string[]): string | null | undefined {
 	return named.every((dir) => dir === first) ? first : null;
 }
 
-/** A git write hidden in `find -exec` names its own command after the flag. */
-const EXEC_HIDES_GIT = /(?:^|\s)-exec(?:dir)?\s+[^;|&]*\b(?:[\w./-]*\/)?git\b/;
+/** A git write hidden in `find -exec` names its own command after the flag,
+ *  or holds that command in a word the guard cannot read (`-exec $GIT`). */
+const EXEC_HIDES_GIT = /(?:^|\s)-exec(?:dir)?\s+(?:[^\s;|&]*[$`]|[^;|&]*\b(?:[\w./-]*\/)?git\b)/;
 
 /** The command an `env -S` / `--split-string` carries, or null. The split
  *  string is env's own argv, so it is judged as `env <string> <rest>`. */
@@ -1048,13 +1052,57 @@ const WRAPPED_GIT_REASON =
 const EXEC_REASON =
 	"`find -exec` runs git once per match, and the guard cannot tell what each run does. Run it as its own command, or confirm.";
 
+/** A bare `NAME=value` segment and the plain word it gives the variable, or
+ *  null when the segment is not one or the value is not a plain word: a value
+ *  that holds a space, a quote of its own, a variable or a substitution is a
+ *  computed one, and the program that reads it stays unknown. */
+function assignedLiteral(segment: string): [string, string] | null {
+	const text = segment.trim();
+	const name = ASSIGNMENT_NAME.exec(text)?.[0].slice(0, -1);
+	if (name === undefined || !isBareAssignment(text)) return null;
+	const written = text.slice(name.length + 1);
+	if (!written || /[\s$`]/.test(written)) return null;
+	return [name, written];
+}
+
+/** `text` with the given variables filled in. Only names the same command
+ *  assigned a plain word are known, so `SCC=/tmp/x/scc; $SCC --version` is
+ *  read as `/tmp/x/scc --version` instead of as an unknown program. */
+function expandVariables(text: string, vars: Map<string, string>): string {
+	if (vars.size === 0) return text;
+	return text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (match, braced, plain) =>
+		vars.get(braced ?? plain) ?? match,
+	);
+}
+
+/** The separators after which an assignment still holds for what follows.
+ *  A `(` forks the shell and a `|` ends its element, so neither carries one. */
+const SAME_SHELL_SEPARATORS = new Set(["", ";", "\n", "&", "&&", "||"]);
+
+/** The command with the variables it assigns itself filled in, so the segments
+ *  that use them are judged as the command they run. Only top-level
+ *  assignments that a later command in the same shell can see are used. */
+function resolveAssignedVariables(command: string): string {
+	const vars = new Map<string, string>();
+	let resolved = "";
+	let depth = 0;
+	for (const part of splitTopLevel(stripHeredocs(joinContinuations(command)))) {
+		const assignment = depth === 0 && SAME_SHELL_SEPARATORS.has(part.sep) ? assignedLiteral(part.text) : null;
+		if (assignment) vars.set(assignment[0], assignment[1]);
+		resolved += (assignment ? part.text : expandVariables(part.text, vars)) + part.sep;
+		if (part.sep === "(" || part.sep === "{") depth++;
+		else if (part.sep === ")" || part.sep === "}") depth = Math.max(0, depth - 1);
+	}
+	return resolved;
+}
+
 /** Decide what to do with a command run in `cwd`: judge each segment by the
  *  directory it will actually run in, following any `cd` ahead of it and any
  *  `git -C` / `jj -R` that names the repo itself. When the directory is only a
  *  guess and the segment would mutate a repo, ask rather than allow. */
 export function decide(command: string, cwd: string): Decision {
 	let decision: Decision = { kind: "allow" };
-	for (const segment of splitCommandsWithDirs(command, cwd)) {
+	for (const segment of splitCommandsWithDirs(resolveAssignedVariables(command), cwd)) {
 		const classified = classifySegment(segment.command);
 		const override = repoOverride(segment.raw, segment.cwd);
 		if (override === null) {
