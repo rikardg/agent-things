@@ -175,9 +175,9 @@ working in one, its path is not this one.
   one to ask for.
 
 Whether the new agent ever needs a working copy of its own is not this skill's
-question, and is unknown when the tab opens: it finds its bearings, and if it
-wants one it allocates it the way its harness always does. Nothing here caps
-how many tabs a run opens — every task gets one.
+question, and is unknown when the tab opens: it finds its bearings and sorts
+that out for itself. Nothing here caps how many tabs a run opens — every task
+gets one.
 
 ## 5. Open the tab
 
