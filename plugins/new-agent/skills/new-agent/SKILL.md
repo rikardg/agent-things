@@ -347,7 +347,7 @@ operator's call.
 | Re-running `workspace create` per task | Create once per run; `tab create --workspace <id>` for the rest |
 | Cutting a 32-character base then appending `-2` | The suffix is cut away; keep a 29-character base and append to that |
 | Prompting the child's own pane in the brief | It must report to *your* pane, written as a literal id — `<your pane id>` reads as the child's |
-| Declaring a clear workspace match the labels do not support | Labels, tab labels, a `worktree` entry and a pane's `cwd` are the evidence; don't argue a label into a match |
+| Declaring a clear workspace match the labels do not support | Labels, tab labels and a pane's `cwd` are the evidence; don't argue a label into a match |
 | Writing `$PI_SESSION_ID` or `$HERDR_PANE_ID` into the brief | They expand in the child to the child; paste the literal ids |
 | Waiting on the child after priming | The report comes to you; a lifecycle wait measures the pane, not the task — except when no rung can reach you |
 | Promising a handle loop that cannot fail | The range stops at `-99`; only a full 29-character base would overflow at `-100` |
