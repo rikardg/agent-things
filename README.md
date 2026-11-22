@@ -38,6 +38,34 @@ will run, it asks first.
 
 Tests: `cd plugins/jj && bun test`
 
+## `new-agent`
+
+```
+pi install "$PWD/plugins/new-agent"
+```
+
+Hand a task to a fresh agent in a new herdr tab: `/new-agent work on task B`
+resolves the task against the TODO list or the conversation, writes the brief
+to the session's scratch directory, and opens a descriptively named tab in the
+herdr workspace the task belongs to — asking first when it is unclear which
+workspace, or which task, is meant.
+
+Repo-neutral and harness-neutral: the checkout the new agent starts in comes
+from the `cwd` a neighbour in that workspace was launched with, when one has the
+task's repo, and from the running session otherwise; the harness comes from the
+one running the skill (`PI_CODING_AGENT` → `pi`, `CLAUDECODE` → `claude`,
+overridable in the request). The brief is a file, so the prompt stays one line
+and nothing large goes through the shell.
+
+Claude Code:
+
+```
+claude plugin marketplace add "$PWD"
+claude plugin install new-agent@agent-things
+```
+
+No code, no tests — the skill is the whole plugin.
+
 ## `titlebar-spinner`
 
 ```

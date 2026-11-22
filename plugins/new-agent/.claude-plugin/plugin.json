@@ -1,0 +1,8 @@
+{
+  "name": "new-agent",
+  "version": "0.1.0",
+  "description": "Hand a task to a fresh agent in a new herdr tab",
+  "author": {
+    "name": "Rikard Gillemyr"
+  }
+}

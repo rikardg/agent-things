@@ -11,6 +11,14 @@
       "author": {
         "name": "Rikard Gillemyr"
       }
+    },
+    {
+      "name": "new-agent",
+      "source": "./plugins/new-agent",
+      "description": "Hand a task to a fresh agent in a new herdr tab",
+      "author": {
+        "name": "Rikard Gillemyr"
+      }
     }
   ],
   "description": "General agent tooling: Claude Code plugins beside the pi packages"
