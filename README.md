@@ -44,18 +44,24 @@ Tests: `cd plugins/jj && bun test`
 pi install "$PWD/plugins/new-agent"
 ```
 
-Hand a task to a fresh agent in a new herdr tab: `/new-agent work on task B`
-resolves the task against the TODO list or the conversation, writes the brief
-to the session's scratch directory, and opens a descriptively named tab in the
-herdr workspace the task belongs to — asking first when it is unclear which
-workspace, or which task, is meant.
+Hand a task to a fresh agent in a new herdr tab: `/skill:new-agent work on task B`
+(`/new-agent` on Claude Code) resolves the task against the TODO list or the
+conversation, writes the brief to a temp file outside every repo, and opens a
+descriptively named tab in the herdr workspace the task belongs to — asking
+first when it is unclear which workspace, or which task, is meant.
+
+The brief names the parent session, and the child reports back through the
+first channel it has: `intercom({action: "send"})` to the parent's session id,
+else `herdr agent prompt` to the parent's pane, else a `<brief>.report` file.
 
 Repo-neutral and harness-neutral: the checkout the new agent starts in comes
-from the `cwd` a neighbour in that workspace was launched with, when one has the
-task's repo, and from the running session otherwise; the harness comes from the
+from the `cwd` a pane in that workspace reports, when one has the
+task's repo, from the running session otherwise, or from a path the task names
+when the workspace is new; the harness comes from the
 one running the skill (`PI_CODING_AGENT` → `pi`, `CLAUDECODE` → `claude`,
-overridable in the request). The brief is a file, so the prompt stays one line
-and nothing large goes through the shell.
+overridable in the request), and so does the model — it is passed to the agent
+after `--`, e.g. `-- --model opencode-go/glm-5.3-flash:high`. The brief is a
+file, so the prompt stays one line and nothing large goes through the shell.
 
 Claude Code:
 
