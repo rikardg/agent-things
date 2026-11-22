@@ -35,7 +35,7 @@ for it — "I1 I3, one agent for each", "one each" — run the whole procedure o
 per task: its own brief, tab, handle and prompt, and labels that tell them
 apart. Several tasks named with no such instruction: ask whether they meant one
 each before opening anything. With several tasks, ask the workspace and
-checkout question once per project — tasks that share a repo share the answer,
+directory question once per project — tasks that share a repo share the answer,
 tasks in different repos get their own — and report the tabs together, saying
 which ones are up if one fails.
 
@@ -143,9 +143,9 @@ Work the mapping out from the live labels every time rather than from a
 remembered table; it drifts as workspaces come and go.
 
 - **Clear match**: exactly one workspace's label names the task's project or
-  repo, and nothing contradicts it — its tab labels, a `worktree` entry in the
-  listing, or a pane's `cwd` from step 4's census, which you may run before
-  asking. A label counts by what it says, not by what the conversation suggests
+  repo, and nothing contradicts it — its tab labels, or a pane's `cwd` (run
+  `herdr pane list --workspace <workspace_id>` before asking). A label counts
+  by what it says, not by what the conversation suggests
   it "really means": if you have to argue for it, it is not clear.
 - **Unclear**: two or more labels fit about equally, the task spans several
   projects, or the only fit is a label that names a genre rather than a project
@@ -159,40 +159,25 @@ remembered table; it drifts as workspaces come and go.
   that choice is the instruction to create it. Step 5 has the command, and it
   replaces `tab create` rather than preceding it.
 
-## 4. Pick the checkout it starts in
+## 4. Pick the directory it starts in
 
-The new agent must start in the checkout of the repo the task is about. Do this
-after step 3: the workspace answer decides what there is to look at. A "new
-workspace <name>" answer only means that workspace has no panes yet; the
-session's other panes still do, so census those (`herdr pane list` without
-`--workspace`) and then use the candidates below in order. Take a path the
-task, a pane or your own root actually gives; never reconstruct one from the
-conversation.
+The tab starts in the directory this session was started in. Pass it absolute —
+never `~`, because herdr takes a path and runs no shell. It is the directory
+this session was launched in, not one it has moved to since: if you are
+working in one, its path is not this one.
 
-The candidates, in this order:
+- **The request names a path**: use that path.
+- **It only implies another directory** (a repo name, a file in another
+  project): name the path you think it means and ask once before opening the
+  tab. When it implies none, ask which directory.
+- **Never look one up.** Not from the panes, the workspace listing or a
+  version-control command: a path the conversation does not actually give is
+  one to ask for.
 
-1. **A neighbour in the target workspace that has that repo.** Every pane has
-   a `cwd`, agent or not; `agent list` hides agent-less tabs, which is exactly
-   where a checkout often sits:
-
-   ```bash
-   herdr pane list --workspace <workspace_id> | jq -r '.result.panes[].cwd'
-   ```
-
-   Take a `cwd` whose repo (`git -C <cwd> rev-parse --show-toplevel`) is the
-   repo the task is about. `cwd` is the pane's shell directory (it follows
-   `cd`); `foreground_cwd` tracks the foreground process. When several match,
-   prefer the main worktree — the first entry of
-   `git -C <cwd> worktree list --porcelain` — over linked worktrees such as
-   `repo-1`, which is where pooled agents sit; then take the most common.
-2. **The root of your own session** (`git rev-parse --show-toplevel`, else the
-   cwd), when the task is about your repo and no neighbour has it — unless
-   that root is itself a linked worktree (a pooled lease), in which case use
-   its main worktree.
-
-Pass it absolute — never `~`, because herdr takes a path and runs no shell.
-If neither candidate is the task's repo, ask which checkout to use before
-opening anything.
+Whether the new agent ever needs a working copy of its own is not this skill's
+question, and is unknown when the tab opens: it finds its bearings, and if it
+wants one it allocates it the way its harness always does. Nothing here caps
+how many tabs a run opens — every task gets one.
 
 ## 5. Open the tab
 
@@ -202,7 +187,7 @@ workspace you just created there are no existing tabs to copy — label after
 the task. The label carries the meaning; the agent keeps its own session name.
 
 ```bash
-herdr tab create --workspace <workspace_id> --cwd <absolute checkout> \
+herdr tab create --workspace <workspace_id> --cwd <absolute directory from step 4> \
   --label "<label>" --no-focus
 ```
 
@@ -214,7 +199,7 @@ it already opens a root tab and pane, so also running `tab create` leaves a
 second, empty tab behind.
 
 ```bash
-herdr workspace create --label "<name>" --cwd <absolute checkout> --no-focus
+herdr workspace create --label "<name>" --cwd <absolute directory from step 4> --no-focus
 # -> .result.workspace.workspace_id, .result.tab.tab_id, .result.root_pane.pane_id
 herdr tab rename <tab_id> "<label>"
 ```
@@ -338,7 +323,7 @@ operator's call.
 | server up? | `herdr status --json \| jq -e '.server.running'` |
 | brief | `brief=$(mktemp "${TMPDIR:-/tmp}/new-agent-XXXXXX")` |
 | workspaces | `herdr workspace list`, `herdr tab list --workspace <id>` |
-| checkout | `herdr pane list --workspace <id> \| jq -r '.result.panes[].cwd'` (no workspace id yet: `herdr pane list` across the session, or the path the task names), then `git -C <cwd> worktree list --porcelain` |
+| directory | the absolute directory from step 4: this session's start directory, or a path the request names |
 | tab | `herdr tab create --workspace <id> --cwd <abs> --label "<label>" --no-focus` |
 | new workspace + tab | `herdr workspace create --label "<name>" --cwd <abs> --no-focus` (skip `tab create`) |
 | start | `herdr agent start <handle> --kind <kind> --pane <pane_id> [-- <agent args>]` |
@@ -366,3 +351,4 @@ operator's call.
 | Writing `$PI_SESSION_ID` or `$HERDR_PANE_ID` into the brief | They expand in the child to the child; paste the literal ids |
 | Waiting on the child after priming | The report comes to you; a lifecycle wait measures the pane, not the task — except when no rung can reach you |
 | Promising a handle loop that cannot fail | The range stops at `-99`; only a full 29-character base would overflow at `-100` |
+| Hunting for the child's working copy | It starts in this session's directory; a working copy it needs is its own business |
