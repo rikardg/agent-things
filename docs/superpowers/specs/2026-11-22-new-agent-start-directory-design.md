@@ -56,8 +56,8 @@ The operator picked A.
 Step 4 becomes:
 
 - The tab starts in the directory this session was started in — the project
-  root it was launched in, not a workspace it has since leased. Pass it
-  absolute; herdr runs no shell.
+  root it was launched in, not one it has moved to since. Pass it absolute;
+  herdr runs no shell.
 - When the request names a path, use that path.
 - When the request only implies another directory (a repo name, a file in
   another project), name the path you think it means and ask once before
@@ -67,8 +67,15 @@ Step 4 becomes:
 
 Delete the census paragraph and both candidates, and with them both `pooled`
 phrases. Step 5 and the quick reference carry the same directory; the
-checkout row loses `git worktree list`. Step 3 (herdr workspace), the
-multi-task lines, the handle rules and the report rungs are unchanged.
+quick-reference row loses `git worktree list`. Step 3's workspace question,
+the multi-task lines, the handle rules and the report rungs are unchanged;
+step 3's evidence sentence loses its reference to step 4's census.
+
+Two places cite "a `worktree` entry in the listing" as evidence. `herdr
+workspace list` has no such field — its keys are `active_tab_id`,
+`agent_status`, `focused`, `label`, `number`, `pane_count`, `tab_count` and
+`workspace_id` — so both sentences lose it and rest on labels, tab labels and
+a pane's `cwd`.
 
 ## Adjacent ws-pool findings
 
