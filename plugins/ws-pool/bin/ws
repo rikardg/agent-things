@@ -25,6 +25,7 @@ zmodload zsh/system zsh/datetime zsh/stat
 
 # Set by find_pool.
 typeset -g WS_PARENT= WS_PRIMARY= WS_PREFIX= WS_STATE= WS_LEASES= WS_BASE= WS_MAX_POOL= WS_IDLE_TTL=
+typeset -ga WS_SHARED  # config shared= paths, linked into every workspace
 typeset -g WS_CWD=  # -C <dir>: where human and neutral commands look for the pool
 typeset -gA L  # the lease last read by read_lease
 
@@ -43,12 +44,14 @@ real_path() {
 set_pool() {  # parent base
   WS_PARENT=$1 WS_PRIMARY=$1/$2 WS_PREFIX=$2- WS_STATE=$1/.ws/$2
   WS_LEASES=$WS_STATE/leases WS_BASE='trunk()' WS_MAX_POOL=6 WS_IDLE_TTL=7200
+  WS_SHARED=()
   local line
   for line in ${(f)"$(<$WS_STATE/config)"}; do
     case ${line%%=*} in
       base) WS_BASE=${line#*=} ;;
       max_pool) WS_MAX_POOL=${line#*=} ;;
       idle_ttl) WS_IDLE_TTL=${line#*=} ;;
+      shared) WS_SHARED+=("${line#*=}") ;;
     esac
   done
 }
@@ -228,6 +231,93 @@ find_held() {  # session pid
 prepare() {
   local dir=$1
   jj -R $dir workspace update-stale >/dev/null 2>&1 || true
+  link_shared $dir
+}
+
+# Link each shared= path of the config into workspace dir, pointing into the
+# pool's common/ tree, which mirrors a workspace's layout and outlives every
+# workspace. Links are relative, so moving the parent directory keeps them.
+# Only paths the workspace ignores are linked, so a link is never committed;
+# what is already at a path is left alone, except an empty directory.
+link_shared() {  # dir
+  local dir=$1 rel other within target link want p part bad emptied
+  local -a inside parts
+  for rel in "${WS_SHARED[@]}"; do
+    rel=${${rel//\/##/\/}%/}
+    if [[ -z $rel ]]; then
+      note "empty shared= line ignored"
+      continue
+    fi
+    if [[ $rel == /* || /$rel/ == */../* || /$rel/ == */./* ]]; then
+      note "shared path '$rel' refused: it must be relative, without . or .."
+      continue
+    fi
+    # A path inside another shared path would be made through that one's
+    # link, inside common/.
+    within=
+    for other in "${WS_SHARED[@]}"; do
+      other=${${other//\/##/\/}%/}
+      [[ -n $other && $rel == $other/* ]] && { within=$other; break }
+    done
+    if [[ -n $within ]]; then
+      note "shared path $rel is inside shared path $within; not linked"
+      continue
+    fi
+    # A parent that is a link (or a file) would carry the link elsewhere.
+    parts=(${(s:/:)rel}) p=$dir bad=
+    for part in ${parts[1,-2]}; do
+      p=$p/$part
+      [[ -L $p || ( -e $p && ! -d $p ) ]] && { bad=$p; break }
+    done
+    if [[ -n $bad ]]; then
+      note "$bad is a link or a file; shared path $rel not linked"
+      continue
+    fi
+    target=$WS_STATE/common/$rel link=$dir/$rel
+    if [[ -L $target && ! -e $target ]]; then
+      note "$target is a dangling link; shared path $rel not linked"
+      continue
+    fi
+    if [[ ! -e $target ]]; then
+      mkdir -p $target || continue
+      note "created the shared directory $target"
+    fi
+    # Up from the link's directory to the pool's parent, then down again.
+    want=.ws/${WS_STATE:t}/common/$rel
+    repeat $#parts want=../$want
+    emptied=0
+    if [[ -L $link ]]; then
+      if [[ $(readlink $link) != $want ]]; then
+        note "$link links elsewhere; left alone"
+        continue
+      fi
+    elif [[ -d $link ]]; then
+      inside=($link/*(DN[1]))
+      if (( $#inside )); then
+        note "$link has content of its own; not linked to the shared $rel"
+        continue
+      fi
+      rmdir $link && emptied=1 || continue
+    elif [[ -e $link ]]; then
+      note "$link exists; not linked to the shared $rel"
+      continue
+    fi
+    # Ask git in the workspace, whose ignore files are at its own revision,
+    # about the path as the link (or nothing) - both of which git sees as a
+    # file, so a pattern like dir/ rightly does not cover it.
+    git -C $dir check-ignore -q -- $rel 2>/dev/null
+    case $? in
+      0) ;;
+      1) note "shared path $rel is not ignored in ${dir:t}; not linked" ;|
+      <2->) note "shared path $rel: no git in ${dir:t} to ask whether it is ignored; not linked" ;|
+      <1->)
+        [[ -L $link ]] && rm -f $link
+        (( emptied )) && mkdir $link
+        continue ;;
+    esac
+    [[ -L $link ]] || { mkdir -p ${link:h} && ln -s $want $link }
+  done
+  return 0
 }
 
 # Add the next pool workspace; caller holds the lock. Prints its name.

@@ -169,6 +169,26 @@ Repos without one are left alone. The config keys:
 | `base`     | `trunk()` | revision new and parked workspaces start at |
 | `max_pool` | `6`       | most numbered workspaces the pool grows to |
 | `idle_ttl` | `7200`    | seconds without a heartbeat before a lease is stale |
+| `shared`   | none      | a path shared by every workspace; one line each |
+
+Git-ignored scratch inside a workspace goes when the workspace does. What
+should outlive one, like an agent's plan ledger, goes in the pool's shared
+tree `~/source/.ws/morot/common/`, which mirrors a workspace's layout. Each
+`shared=` line names a path in it:
+
+```
+shared=.superpowers/sdd
+shared=.claude/settings.local.json
+```
+
+Every time a workspace is added or claimed, `ws` links each one into it, as a
+relative link into `common/` (so moving `~/source` keeps them working). A
+missing directory is created in `common/`; to share a file, create it there
+first. Only paths the workspace ignores are linked, so a link is never
+committed; a link is a file, so a pattern like `dir/` does not cover a link
+at `dir`. A path inside another shared path is refused. Anything already at the path is left alone, except an empty
+directory. `ws rm` removes the links with the workspace and never touches
+`common/`.
 
 Claude Code — EnterWorktree leases a workspace; ExitWorktree releases it
 only when asked (the lease lasts for the session), and nothing is ever

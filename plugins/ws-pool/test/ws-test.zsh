@@ -401,6 +401,48 @@ st=$($ws state --path $WS_PRIMARY --session s9)
 check "state reports the control plane as outside" outside "$(print -r -- $st | jq -r .state)"
 rm -f $WS_STATE/leases/*(N)
 
+# --- shared paths ---
+jj git init --colocate $root/t/share >/dev/null 2>&1
+print -r -l -- '.superpowers/' '.claude/settings.local.json' 'empty' 'full' 'dironly/' > $root/t/share/.gitignore
+jj -R $root/t/share commit -m ignores >/dev/null 2>&1 && jj -R $root/t/share bookmark create main -r @- >/dev/null 2>&1
+# The control plane differs from a workspace: a real dironly/ directory, and an
+# ignore line it has not committed.
+mkdir -p $root/t/share/dironly && print -r -- scratch >> $root/t/share/.gitignore
+ss=$root/t/.ws/share
+mkdir -p $ss/common/.claude && print -r -- '{}' > $ss/common/.claude/settings.local.json
+print -r -l -- 'shared=.superpowers/sdd' 'shared=.claude/settings.local.json' \
+  'shared=tracked/dir' 'shared=../escape' 'shared=/abs' 'shared=empty' 'shared=full/' 'shared=dironly' \
+  'shared=scratch' 'shared=.superpowers/sdd/inner' 'shared=' > $ss/config
+err=$($ws -C $root/t/share add 2>&1 >/dev/null)
+sw=$root/t/share-1
+check "no link reaches the workspace's change" "" "$(jj -R $sw diff --summary -r @ 2>/dev/null)"
+check "an ignore line only the control plane has does not count" no $([[ -L $sw/scratch ]] && print yes || print no)
+check "a path inside another shared path is refused" no $([[ -L $ss/common/.superpowers/sdd/inner || -L $sw/.superpowers/sdd/inner ]] && print yes || print no)
+check "the inner path gets a note" yes $([[ $err == *sdd/inner* ]] && print yes || print no)
+check "an empty shared= gets a note" yes $([[ $err == *"empty shared="* ]] && print yes || print no)
+check "shared dir is a relative link" ../../.ws/share/common/.superpowers/sdd "$(readlink $sw/.superpowers/sdd)"
+check "shared dir is created in common" yes $([[ -d $ss/common/.superpowers/sdd && ! -L $ss/common/.superpowers/sdd ]] && print yes || print no)
+print plan > $sw/.superpowers/sdd/progress.md 2>/dev/null
+check "writes land in common" plan "$(<$ss/common/.superpowers/sdd/progress.md)" 2>/dev/null
+check "shared file is linked" ../../.ws/share/common/.claude/settings.local.json "$(readlink $sw/.claude/settings.local.json)"
+check "unignored path is not linked" no $([[ -e $sw/tracked/dir || -L $sw/tracked/dir ]] && print yes || print no)
+check "unignored path gets a note" yes $([[ $err == *tracked/dir* ]] && print yes || print no)
+check "path with .. is refused" no $([[ -e $root/t/escape || -L $root/t/escape ]] && print yes || print no)
+check "path with .. gets a note" yes $([[ $err == *../escape* ]] && print yes || print no)
+check "absolute path gets a note" yes $([[ $err == */abs* ]] && print yes || print no)
+check "a dir-only pattern does not cover the link" no $([[ -L $sw/dironly ]] && print yes || print no)
+check "a dir-only pattern gets a note" yes $([[ $err == *dironly* ]] && print yes || print no)
+check "trailing slash is the same path" ../.ws/share/common/full "$(readlink $sw/full)"
+rm -rf $sw/empty $sw/full && mkdir -p $sw/empty $sw/full && print mine > $sw/full/own
+$ws -C $root/t/share claim share-1 </dev/null >/dev/null 2>&1
+check "an empty dir becomes the link" ../.ws/share/common/empty "$(readlink $sw/empty)"
+check "a dir with content is left alone" mine "$(<$sw/full/own)"
+check "a claim keeps a correct link" ../../.ws/share/common/.superpowers/sdd "$(readlink $sw/.superpowers/sdd)"
+$ws -C $root/t/share rm share-1 --force </dev/null >/dev/null 2>&1
+check "rm removes the workspace" no $([[ -e $sw ]] && print yes || print no)
+check "rm leaves common alone" plan "$(<$ss/common/.superpowers/sdd/progress.md)" 2>/dev/null
+check "no shared= lines: no common" no $([[ -e $root/t/.ws/fresh/common ]] && print yes || print no)
+
 print
 (( fails )) && { print "$fails failed"; exit 1 }
 print "all passed"
