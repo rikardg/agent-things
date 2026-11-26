@@ -27,11 +27,19 @@ reaches existing workspaces at their next claim.
   two-part path), so moving the whole parent directory keeps it working.
 - **A missing leaf in `common/` is created as a directory**, with its parents.
   A file leaf is created there by hand first.
-- **Only ignored paths are linked.** A path the repo does not ignore (`git
-  check-ignore` in the control plane) is refused with a note, so a link can
-  never be committed. A repo with no git backing gets no links, also with a
-  note.
-- **A path is rejected** if it is absolute, empty or contains `..`.
+- **Only ignored paths are linked.** Git is asked in the workspace (`git
+  check-ignore`), whose ignore files are at its own revision, about the path
+  as the link will be: absent, or the link itself, both files to git. So a
+  directory-only pattern (`dir/`) does not cover a link at `dir`, and an
+  ignore line only the control plane has does not count. A refused path gets
+  a note, and a link already there is removed, so a link can never be
+  committed. A workspace with no git to ask gets no links, also with a note.
+  (Asking the control plane, as first written, let links be committed: the
+  review found both cases.)
+- **A path is rejected** if it is absolute, empty or contains `.` or `..`
+  components; `//` and a trailing `/` are tidied. A path inside another
+  shared path is refused, and so is one whose parent in the workspace is a
+  link or a file: either would make the link through another link.
 - **What is already in the workspace stays:** a correct link is left as it is.
   A real file or directory at the path, or a link pointing elsewhere, is left
   alone with a note, except an empty directory, which is replaced by the link.
@@ -62,8 +70,12 @@ which they could not before; one session per plan stays the rule.
 - a claimed workspace has a relative link at each `shared=` path, resolving
   into `common/`, with the leaf created there;
 - a file leaf created in `common/` by hand is linked as a file;
-- an unignored path is not linked, with a note;
-- a path with `..` or a leading `/` is refused;
+- an unignored path is not linked, with a note, and nor is one ignored only
+  by a directory-only pattern;
+- a path with `..` or a leading `/` is refused, and so are an empty line and a
+  path inside another shared path;
+- no link reaches the workspace's change (`jj diff` is empty), with a real
+  directory and an uncommitted ignore line in the control plane;
 - a non-empty real directory at the path is left alone; an empty one becomes
   the link;
 - `ws rm` leaves `common/` and its contents in place;
