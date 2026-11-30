@@ -99,7 +99,8 @@ usage() {
 usage:
   ws                    list workspaces: holder, idle time, @
   ws init               opt the jj checkout here into a pool (its control plane)
-  ws claim              claim a free pool workspace and cd into it
+  ws claim              claim a free pool workspace and cd into it (terminal only;
+                        in a Claude Code session use EnterWorktree)
   ws claim <n|label>    claim that workspace (asks before taking a live holder's)
   ws claim <n> --pin    claim without idle expiry (for editor-only use)
   ws release            release your lease
@@ -428,6 +429,11 @@ cmd_claim() {
       *) target=$a ;;
     esac
   done
+  # From a Claude Code session the lease would belong to the Bash tool's
+  # one-shot shell and go stale as soon as the call returns, free for the
+  # pool to hand out while the agent still works there.
+  [[ -z ${CLAUDE_CODE_SESSION_ID:-} ]] ||
+    die "claim is for a terminal; in a Claude Code session, call EnterWorktree instead (its lease follows the session)"
   local pid=$(human_pid) name
   lock
   if [[ -z $target ]]; then

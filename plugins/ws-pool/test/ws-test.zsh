@@ -5,6 +5,8 @@
 emulate zsh
 setopt extended_glob
 zmodload zsh/datetime
+# Run as from a plain terminal, even when started inside a Claude session.
+unset CLAUDE_CODE_SESSION_ID
 
 here=${0:A:h}
 ws=$here/../bin/ws
@@ -154,6 +156,13 @@ p=$(print n | WS_HOLDER_PID=$$ $ws claim docs </dev/null 2>/dev/null); rc=$?
 check "pinned lease not stale; take refused without tty yes" 1 $rc
 WS_HOLDER_PID=$shell1 $ws release 2>/dev/null
 check "release" "" "$(lease repo-docs)"
+
+# --- inside a Claude Code session, claim is refused: the lease would
+# belong to the Bash tool's one-shot shell and go stale when it exits ---
+out=$(CLAUDE_CODE_SESSION_ID=s9 WS_HOLDER_PID=$shell1 $ws claim 2>&1 >/dev/null); rc=$?
+check "claim refused in a Claude session" 1 $rc
+check "refusal points to EnterWorktree" yes $([[ $out == *EnterWorktree* ]] && print yes || print no)
+check "refused claim leases nothing" 0 $(grep -l "^pid=$shell1\$" $WS_STATE/leases/* 2>/dev/null | wc -l | tr -d ' ')
 
 # --- concurrent claims never share ---
 sleep 600 >/dev/null 2>&1 & c1=$!; sleep 600 >/dev/null 2>&1 & c2=$!; sleep 600 >/dev/null 2>&1 & c3=$!

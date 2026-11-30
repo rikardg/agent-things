@@ -229,6 +229,9 @@ source <absolute path>/plugins/ws-pool/bin/ws.zsh
 ```
 
 Then `ws --help`: `ws claim` takes a workspace and cds into it, `ws release`
-gives it back, `ws add`/`rm`/`park` manage the pool.
+gives it back, `ws add`/`rm`/`park` manage the pool. `ws claim` is for a
+terminal: inside a Claude Code session (including `! ws claim`) it refuses
+and points to EnterWorktree, since its lease would belong to the Bash
+tool's one-shot shell.
 
 Tests: `plugins/ws-pool/test/ws-test.zsh` and `cd plugins/ws-pool && bun test`
