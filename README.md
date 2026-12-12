@@ -13,6 +13,39 @@ pi install <absolute path to the plugin directory>
 Install by absolute path. A relative path in `settings.json` resolves against
 the settings file, not your shell's working directory.
 
+### Claude Code
+
+The repo is also a Claude Code plugin marketplace, `agent-things`, offering
+`new-agent` and `ws-pool`. The other plugins are pi-only.
+
+Add the marketplace once, from GitHub or from a local checkout:
+
+```
+claude plugin marketplace add rikardg/agent-things
+# or, from the root of a checkout:
+claude plugin marketplace add "$PWD"
+```
+
+Then install a plugin by `<plugin>@agent-things`:
+
+```
+claude plugin install new-agent@agent-things
+```
+
+`ws-pool` is the exception: install it per base checkout with `--scope local`,
+not user-wide (see its section below). `/plugin` inside a session does the
+same through a menu. Restart Claude Code after installing or updating.
+
+To pick up changes later:
+
+```
+claude plugin marketplace update agent-things
+claude plugin update new-agent@agent-things
+```
+
+An installed plugin is a copy, so edits in a checkout take effect only after
+an update. A marketplace added from GitHub only sees what has been pushed.
+
 ## `jj`
 
 ```
