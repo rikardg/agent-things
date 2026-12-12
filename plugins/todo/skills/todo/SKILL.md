@@ -5,14 +5,17 @@ description: 'Session TODO list. Use when the user asks to add items to the TODO
 
 # Session TODO list
 
-One list per session, kept so a resumed session finds it again. Prefer the
-`todo` tool when it exists: it owns the file, allocates IDs, and returns the
-rendered table. Without the tool, maintain the file yourself in the format
-below.
+One list per session, kept so a resumed session finds it again. Prefer pi's
+`todo` tool (from the `todo` extension) when it exists: it owns the file,
+allocates IDs, and returns the rendered table. Claude Code's built-in task or
+todo tool is not it. Without pi's tool, maintain the file yourself in the
+format below.
 
 The operator's shorthand is the `/todo` template: `/todo fix the parser` and
 `/todo add the review findings` both mean "add this", and a bare `/todo` means
-"work out what belongs on the list — or ask". So when one of those turns
+"build the list from what we have been discussing — the items that are
+clearly work to track — and ask what to track, adding nothing until I
+answer". So when one of those turns
 arrives, the text is the item, not a change of subject.
 
 - pi with the `todo` extension: the tool handles it; the file lives at
@@ -24,7 +27,7 @@ arrives, the text is the item, not a change of subject.
   an empty list. Copy another session's list only when the user asks.
 - Anything else: `todo.md` in the session's scratch directory.
 
-Without the tool, create the file (and its directory) on first use, and
+Without pi's tool, create the file (and its directory) on first use, and
 re-read it before every change, since the conversation may have been
 summarised since the last edit.
 
@@ -107,10 +110,12 @@ pi has no task tool: there, the active items live in the list only.
 - When an item is done, mark it done and wait. Never start the next item
   unasked; you may say which one looks next, but never suggest a later item.
 - Renumber only when asked; you may suggest it when the list is messy
-  (letters mixed with categories, many done rows). Move done and dropped rows
-  to the archive with their old IDs, re-group the open items into categories
-  (or back to plain letters if categories no longer help) numbered from 1
-  within each, then show the old→new mapping once, e.g. `A → D1, C → D2`. In
-  Claude Code, rename active tasks if their IDs changed.
+  (many done rows). Done and dropped rows move to the archive with their old
+  IDs, open items are numbered from 1 within their group, and the old→new
+  mapping is shown once, e.g. `C → B, D3 → D1`. pi's tool does exactly
+  this and never moves items between groups. Without pi's tool, re-group the
+  open items into categories (or back to plain letters if categories no
+  longer help) when that helps, e.g. `A → D1`. In Claude Code, rename active
+  tasks if their IDs changed.
 - Item text is one short line; longer notes go on an indented line under the
   table, and only when needed to resume the work.
