@@ -16,7 +16,7 @@ the settings file, not your shell's working directory.
 ### Claude Code
 
 The repo is also a Claude Code plugin marketplace, `agent-things`, offering
-`new-agent` and `ws-pool`. The other plugins are pi-only.
+`new-agent`, `todo` and `ws-pool`. The other plugins are pi-only.
 
 Add the marketplace once, from GitHub or from a local checkout:
 
@@ -150,6 +150,17 @@ State is plain markdown at `~/.pi/agent/todo/<session-id>.md` unless
 The `todo` skill ships alongside for harnesses without the tool, and states
 the format and the judgement the tool does not encode (when to show the list,
 never starting the next item unasked, when to renumber).
+
+Claude Code:
+
+```
+claude plugin marketplace add "$PWD"
+claude plugin install todo@agent-things
+```
+
+There it is the skill and `/todo` without the tool: the list is kept at
+`~/.claude/todo/<session-id>.md`, and the task tool shows only the active
+items.
 
 Not pi-memory's `scratchpad` (a fix-later checklist) and not the
 `scratchpad_path` directory (throwaway files under `/tmp`).

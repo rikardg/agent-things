@@ -19,6 +19,14 @@
       "author": {
         "name": "Rikard Gillemyr"
       }
+    },
+    {
+      "name": "todo",
+      "source": "./plugins/todo",
+      "description": "Session TODO list with stable IDs, kept as markdown",
+      "author": {
+        "name": "Rikard Gillemyr"
+      }
     }
   ],
   "description": "General agent tooling: Claude Code plugins beside the pi packages"

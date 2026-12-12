@@ -1,0 +1,8 @@
+{
+  "name": "todo",
+  "version": "0.1.0",
+  "description": "Session TODO list with stable IDs, kept as markdown",
+  "author": {
+    "name": "Rikard Gillemyr"
+  }
+}
