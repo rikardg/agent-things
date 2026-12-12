@@ -27,6 +27,14 @@
       "author": {
         "name": "Rikard Gillemyr"
       }
+    },
+    {
+      "name": "view",
+      "source": "./plugins/view",
+      "description": "Show the session TODO list and plans in a pane beside the conversation",
+      "author": {
+        "name": "Rikard Gillemyr"
+      }
     }
   ],
   "description": "General agent tooling: Claude Code plugins beside the pi packages"

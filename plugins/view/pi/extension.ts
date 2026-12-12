@@ -1,42 +1,25 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import {
-	aliveCommand,
-	closeCommand,
-	detectHost,
-	type Host,
-	paneIdFrom,
-	reopenDecision,
-	runInPane,
-	splitCommand,
-} from "../src/hosts.ts";
 import { serialise } from "../src/queue.ts";
+import { closeAll, type Lease, newestPlan, type ShowDeps, show as showIn } from "../src/show.ts";
 import {
 	fileWritePath,
 	isTodoMutation,
 	parseViewArgs,
 	resolveViewCommand,
 	type Slot,
-	shouldOpen,
 	slotFor,
 	watchRefreshes,
 } from "../src/slots.ts";
-import { agentShare, parsePaneWidth } from "../src/width.ts";
 
 const PANE_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), "../bin/pane");
 const DEBOUNCE_MS = 150;
 const SPAWN_TIMEOUT_MS = 5_000;
 const LEASES_KEY = "__piViewLeases";
-
-interface Lease {
-	host: Host;
-	id: string;
-	file: string;
-}
 
 interface Ctx {
 	ui: { notify: (text: string, type?: "info" | "warning" | "error") => void };
@@ -72,81 +55,22 @@ export default function (pi: ExtensionAPI) {
 		return { code: result.status ?? 1, stdout: result.stdout ?? "" };
 	};
 
-	/** The most recently written plan, since that slot's file is not fixed. */
-	const newestPlan = (): string | undefined => {
-		for (const dir of planDirs()) {
-			if (!existsSync(dir)) continue;
-			const plans = readdirSync(dir)
-				.filter((name) => name.endsWith(".md"))
-				.map((name) => ({ name, mtime: statSync(join(dir, name)).mtimeMs }))
-				.sort((a, b) => b.mtime - a.mtime);
-			if (plans.length > 0) return join(dir, plans[0].name);
-		}
-		return undefined;
-	};
+	const deps = (ctx: Ctx): ShowDeps => ({
+		leases,
+		env: process.env,
+		cwd,
+		run,
+		paneScript: PANE_SCRIPT,
+		notify: (text) => notify(ctx, text),
+		noHost: (reason) => {
+			if (warned) return;
+			warned = true;
+			notify(ctx, `${reason}; run bin/pane in a pane yourself`);
+		},
+		dryRun: process.env.PI_VIEW_DRY_RUN ? (command) => console.log(`md-viewer: ${command}`) : undefined,
+	});
 
-	const isAlive = (host: Host, lease: Lease) =>
-		lease.host.kind === host.kind && run(aliveCommand(host, lease.id)).code === 0;
-
-	const closeLease = (host: Host, slot: Slot) => {
-		const lease = leases.get(slot);
-		if (lease) run(closeCommand(host, lease.id));
-		leases.delete(slot);
-	};
-
-	const show = async (ctx: Ctx, slot: Slot, file: string): Promise<void> => {
-		if (!shouldOpen(existsSync(file))) return;
-
-		const host = detectHost(process.env);
-		if (host.kind === "none") {
-			if (!warned) {
-				warned = true;
-				notify(ctx, `${host.reason}; run bin/pane in a pane yourself`);
-			}
-			return;
-		}
-
-		const current = leases.get(slot);
-		const alive = current !== undefined && isAlive(host, current);
-		if (reopenDecision(current, alive, file) === "reuse") return;
-		closeLease(host, slot);
-
-		// The plan sits above the todo list, so a todo pane stacks under it.
-		let belowPaneId: string | undefined;
-		if (slot === "todo") {
-			const plan = leases.get("plan");
-			if (plan && isAlive(host, plan)) belowPaneId = plan.id;
-			else if (plan) leases.delete("plan");
-		}
-
-		const ratio = host.kind === "herdr" ? agentShare(parsePaneWidth(run(["herdr", "pane", "layout", "--pane", host.pane]).stdout, host.pane)) : undefined;
-		// A split-launched pane can start with a trimmed PATH, so hand it an
-		// absolute runtime path rather than a bare `bun`.
-		const bun = run(["/bin/sh", "-c", "command -v bun"]).stdout.trim();
-		if (!bun) {
-			notify(ctx, "bun is not on PATH, so the viewer cannot start");
-			return;
-		}
-		const argv = [bun, PANE_SCRIPT, "--file", file];
-
-		if (process.env.PI_VIEW_DRY_RUN) {
-			console.log(`md-viewer: ${splitCommand(host, { cwd, argv, ratio, belowPaneId }).join(" ")}`);
-			return;
-		}
-
-		const split = run(splitCommand(host, { cwd, argv, ratio, belowPaneId }));
-		const id = paneIdFrom(host, split.stdout);
-		if (split.code !== 0 || !id) {
-			notify(ctx, `could not open the ${slot} pane`);
-			return;
-		}
-		if (host.kind === "herdr" && run(runInPane(host, id, argv)).code !== 0) {
-			notify(ctx, `opened the ${slot} pane but could not start the viewer`);
-			run(closeCommand(host, id));
-			return;
-		}
-		leases.set(slot, { host, id, file });
-	};
+	const show = async (ctx: Ctx, slot: Slot, file: string): Promise<void> => showIn(deps(ctx), slot, file);
 
 	const requestShow = (ctx: Ctx, slot: Slot, file: string) =>
 		void serialise(() => show(ctx, slot, file)).catch((error: unknown) => notify(ctx, String(error)));
@@ -193,8 +117,7 @@ export default function (pi: ExtensionAPI) {
 			armWatches(ctx);
 
 			if (command.kind === "close") {
-				const host = detectHost(process.env);
-				for (const slot of ["plan", "todo"] as Slot[]) if (host.kind !== "none") closeLease(host, slot);
+				closeAll({ leases, env: process.env, run });
 				ctx.ui.notify("md-viewer: closed", "info");
 				return;
 			}
@@ -212,7 +135,7 @@ export default function (pi: ExtensionAPI) {
 			const resolution = resolveViewCommand(command, {
 				todoFile: todoFile(),
 				todoExists: existsSync(todoFile()),
-				planFile: newestPlan(),
+				planFile: newestPlan(planDirs()),
 			});
 			if (!Array.isArray(resolution)) {
 				ctx.ui.notify(`md-viewer: ${resolution.message}`, "info");
@@ -242,8 +165,6 @@ export default function (pi: ExtensionAPI) {
 		watched.clear();
 		if (event.reason === "reload") return;
 
-		const host = detectHost(process.env);
-		if (host.kind !== "none") for (const lease of leases.values()) run(closeCommand(host, lease.id));
-		leases.clear();
+		closeAll({ leases, env: process.env, run });
 	});
 }

@@ -1,0 +1,220 @@
+#!/usr/bin/env bun
+// Claude Code adapter: hooks and the /view command. Each call is a fresh
+// process, so the open panes live in a per-session state file.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, resolve } from "node:path";
+import {
+	bashMayWriteViewed,
+	changedFiles,
+	claudePaths,
+	findTodoFile,
+	type HookInput,
+	isTodoFile,
+	leasesFrom,
+	leasesTo,
+	orderTargets,
+	parseState,
+	type State,
+	snapshotMtimes,
+	todoCandidates,
+	writtenFile,
+} from "../src/claude.ts";
+import { closeAll, newestPlan, type ShowDeps, show } from "../src/show.ts";
+import { parseViewArgs, resolveViewCommand, type Slot, slotFor } from "../src/slots.ts";
+
+const PANE_SCRIPT = resolve(import.meta.dir, "pane");
+const SPAWN_TIMEOUT_MS = 5_000;
+const LOCK_WAIT_MS = 3_000;
+const LOCK_STALE_MS = 15_000;
+
+const run = (argv: string[]) => {
+	const result = spawnSync(argv[0], argv.slice(1), { encoding: "utf8", timeout: SPAWN_TIMEOUT_MS });
+	return { code: result.status ?? 1, stdout: result.stdout ?? "" };
+};
+
+/** Hooks for parallel tool calls can run at once; one at a time per session. */
+async function withLock<T>(stateFile: string, work: () => T): Promise<T> {
+	mkdirSync(dirname(stateFile), { recursive: true });
+	const lock = `${stateFile}.lock`;
+	const deadline = Date.now() + LOCK_WAIT_MS;
+	for (;;) {
+		try {
+			mkdirSync(lock);
+			break;
+		} catch {
+			try {
+				if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmdirSync(lock);
+			} catch {
+				// Released meanwhile.
+			}
+			if (Date.now() > deadline) throw new Error("state file is locked");
+			await Bun.sleep(25);
+		}
+	}
+	try {
+		return work();
+	} finally {
+		rmdirSync(lock);
+	}
+}
+
+const loadState = (file: string): State => parseState(existsSync(file) ? readFileSync(file, "utf8") : undefined);
+const saveState = (file: string, state: State) => writeFileSync(file, `${JSON.stringify(state, null, "\t")}\n`);
+
+interface Session {
+	sessionId: string;
+	cwd: string;
+	messages: string[];
+}
+
+/** Load the state, show what `pick` asks for, and save the panes back. */
+function withViewer(session: Session, pick: (state: State, deps: ShowDeps, paths: ReturnType<typeof claudePaths>) => void) {
+	const paths = claudePaths(homedir(), session.cwd, session.sessionId);
+	return withLock(paths.stateFile, () => {
+		const state = loadState(paths.stateFile);
+		const leases = leasesFrom(state);
+		const deps: ShowDeps = {
+			leases,
+			env: process.env,
+			cwd: session.cwd,
+			run,
+			paneScript: PANE_SCRIPT,
+			notify: (text) => session.messages.push(`md-viewer: ${text}`),
+			noHost: (reason) => {
+				if (state.warned) return;
+				state.warned = true;
+				session.messages.push(`md-viewer: ${reason}; run ${PANE_SCRIPT} --file <file> in a pane yourself`);
+			},
+			dryRun: process.env.PI_VIEW_DRY_RUN ? (command) => session.messages.push(`md-viewer: ${command}`) : undefined,
+		};
+		pick(state, deps, paths);
+		state.leases = leasesTo(leases);
+		saveState(paths.stateFile, state);
+	});
+}
+
+const showAll = (deps: ShowDeps, targets: { slot: Slot; file: string }[]) => {
+	for (const target of orderTargets(targets)) show(deps, target.slot, target.file);
+};
+
+async function readHookInput(): Promise<HookInput> {
+	try {
+		return JSON.parse(await Bun.stdin.text()) as HookInput;
+	} catch {
+		return {};
+	}
+}
+
+/** A hook's notes reach the operator as a system message. */
+const reportFromHook = (messages: string[]) => {
+	if (messages.length > 0) process.stdout.write(`${JSON.stringify({ systemMessage: messages.join("\n") })}\n`);
+};
+
+async function hook(kind: string): Promise<void> {
+	const input = await readHookInput();
+	if (!input.session_id) return;
+	const session: Session = { sessionId: input.session_id, cwd: input.cwd ?? process.cwd(), messages: [] };
+
+	switch (kind) {
+		case "hook-pre-tool": {
+			if (!bashMayWriteViewed(input) || !input.tool_use_id) return;
+			const id = input.tool_use_id;
+			await withViewer(session, (state, _deps, paths) => {
+				state.bash[id] = snapshotMtimes(todoCandidates(paths, session.sessionId), paths.planDirs);
+			});
+			break;
+		}
+		case "hook-post-tool": {
+			const written = writtenFile(input);
+			if (written) {
+				await withViewer(session, (_state, deps, paths) => {
+					const file = resolve(session.cwd, written);
+					const slot = isTodoFile(file, paths, session.sessionId)
+						? "todo"
+						: slotFor(file, { todoRoot: paths.todoRoot, sessionId: session.sessionId, planDirs: paths.planDirs });
+					if (slot) show(deps, slot, file);
+				});
+			} else if (input.tool_name === "Bash" && input.tool_use_id) {
+				const id = input.tool_use_id;
+				const paths = claudePaths(homedir(), session.cwd, session.sessionId);
+				// Most Bash calls never touch a viewed file: skip the lock for them.
+				if (!existsSync(paths.stateFile) || !(id in loadState(paths.stateFile).bash)) return;
+				await withViewer(session, (state, deps) => {
+					const before = state.bash[id];
+					delete state.bash[id];
+					if (!before) return;
+					const after = snapshotMtimes(todoCandidates(paths, session.sessionId), paths.planDirs);
+					const changed = changedFiles(before, after);
+					showAll(
+						deps,
+						changed.map((file) => ({ slot: (isTodoFile(file, paths, session.sessionId) ? "todo" : "plan") as Slot, file })),
+					);
+				});
+			}
+			break;
+		}
+		case "hook-session-end": {
+			const paths = claudePaths(homedir(), session.cwd, session.sessionId);
+			if (!existsSync(paths.stateFile)) return;
+			await withLock(paths.stateFile, () => {
+				closeAll({ leases: leasesFrom(loadState(paths.stateFile)), env: process.env, run });
+				rmSync(paths.stateFile, { force: true });
+			});
+			return;
+		}
+	}
+	reportFromHook(session.messages);
+}
+
+/** `/view [plan|todo|close|<file>]`, run from the command's markdown; prints what happened. */
+async function view(arg: string): Promise<void> {
+	const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
+	if (!sessionId) {
+		console.log("md-viewer: CLAUDE_CODE_SESSION_ID is not set, so this session's panes cannot be found");
+		return;
+	}
+	const session: Session = { sessionId, cwd: process.cwd(), messages: [] };
+	const command = parseViewArgs(arg);
+
+	await withViewer(session, (state, deps, paths) => {
+		if (command.kind === "close") {
+			closeAll(deps);
+			session.messages.push("md-viewer: closed");
+			return;
+		}
+		// Asked for by hand: say so again if there is no splitter.
+		state.warned = false;
+		if (command.kind === "file") {
+			const file = resolve(session.cwd, command.file);
+			if (!existsSync(file)) session.messages.push(`md-viewer: no file ${command.file}`);
+			else show(deps, "plan", file);
+			return;
+		}
+		const todoFile = findTodoFile(paths, sessionId);
+		const resolution = resolveViewCommand(command, {
+			todoFile,
+			todoExists: existsSync(todoFile),
+			planFile: newestPlan(paths.planDirs),
+		});
+		if (!Array.isArray(resolution)) session.messages.push(`md-viewer: ${resolution.message}`);
+		else showAll(deps, resolution);
+	});
+
+	console.log(session.messages.length > 0 ? session.messages.join("\n") : "md-viewer: shown");
+}
+
+const [kind, ...rest] = process.argv.slice(2);
+try {
+	if (kind === "view") await view(rest.join(" "));
+	else if (kind?.startsWith("hook-")) await hook(kind);
+	else {
+		console.error("usage: cc view [plan|todo|close|<file>] | cc hook-pre-tool|hook-post-tool|hook-session-end");
+		process.exit(2);
+	}
+} catch (error) {
+	// A viewer problem must never block the agent: report it and exit cleanly.
+	if (kind === "view") console.log(`md-viewer: ${String(error)}`);
+	else reportFromHook([`md-viewer: ${String(error)}`]);
+}

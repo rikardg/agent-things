@@ -16,7 +16,7 @@ the settings file, not your shell's working directory.
 ### Claude Code
 
 The repo is also a Claude Code plugin marketplace, `agent-things`, offering
-`new-agent`, `todo` and `ws-pool`. The other plugins are pi-only.
+`new-agent`, `todo`, `view` and `ws-pool`. The other plugins are pi-only.
 
 Add the marketplace once, from GitHub or from a local checkout:
 
@@ -188,6 +188,15 @@ the real pane width.
 
 Rendering: `mdcat` when installed, else `glow -s dark`, else the raw file.
 `PI_VIEW_DRY_RUN=1` prints the split command instead of running it.
+
+In Claude Code (`claude plugin install view@agent-things`), hooks do the
+same: a Write or Edit to `~/.claude/todo/<session-id>.md` (where the `todo`
+skill keeps the list) or to a plan under `~/.claude/plans/` or
+`docs/superpowers/plans/` opens its pane, and a Bash command that names a
+`plans/` or `/todo/` folder is checked for changes before and after it runs.
+`/view` runs `bin/cc view`; the panes this session opened are kept in
+`~/.claude/view/<session-id>.json` and close when the session ends. Disable
+the old `md-viewer` mod first, or every write opens two panes.
 
 Tests: `cd plugins/view && bun test`
 

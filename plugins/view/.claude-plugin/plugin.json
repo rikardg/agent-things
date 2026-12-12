@@ -1,0 +1,8 @@
+{
+  "name": "view",
+  "version": "0.1.0",
+  "description": "Show the session TODO list and plans in a pane beside the conversation",
+  "author": {
+    "name": "Rikard Gillemyr"
+  }
+}
