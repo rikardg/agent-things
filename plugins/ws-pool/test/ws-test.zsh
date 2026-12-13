@@ -5,6 +5,9 @@
 emulate zsh
 setopt extended_glob
 zmodload zsh/datetime
+zmodload -F zsh/stat b:zstat
+# A file's mtime in epoch seconds, on macOS and Linux alike.
+mtime() { local -a st; zstat -A st +mtime $1 && print -r -- $st[1] }
 # Run as from a plain terminal, even when started inside a Claude session.
 unset CLAUDE_CODE_SESSION_ID
 
@@ -74,7 +77,7 @@ kill $agent4
 touch -t 202001010000 $WS_STATE/leases/repo-2 $WS_STATE/leases/repo-4
 print -r -- '{"session_id":"s1","cwd":"'$WS_PRIMARY'"}' | $ws hook-heartbeat
 for n in repo-2 repo-4; do
-  age=$(( EPOCHSECONDS - $(stat -f %m $WS_STATE/leases/$n) ))
+  age=$(( EPOCHSECONDS - $(mtime $WS_STATE/leases/$n) ))
   check "heartbeat touches $n" yes $([[ $age -lt 5 ]] && print yes || print no)
 done
 
@@ -223,12 +226,12 @@ check "subagent gets own ws" yes $([[ $p != $q ]] && print yes || print no)
 check "subagent lease kind" subagent "$(field ${q:t} kind)"
 touch -t 202001010000 $WS_STATE/leases/${p:t} $WS_STATE/leases/${q:t}
 print -r -- '{"session_id":"s1","agent_id":"a0123456789abcdef","cwd":"'$WS_PRIMARY'"}' | $ws hook-heartbeat
-age=$(( EPOCHSECONDS - $(stat -f %m $WS_STATE/leases/${q:t}) ))
+age=$(( EPOCHSECONDS - $(mtime $WS_STATE/leases/${q:t}) ))
 check "subagent heartbeat touches its lease" yes $([[ $age -lt 5 ]] && print yes || print no)
-age=$(( EPOCHSECONDS - $(stat -f %m $WS_STATE/leases/${p:t}) ))
+age=$(( EPOCHSECONDS - $(mtime $WS_STATE/leases/${p:t}) ))
 check "subagent heartbeat skips parent's" yes $([[ $age -gt 5 ]] && print yes || print no)
 print -r -- '{"session_id":"s1","cwd":"'$WS_PRIMARY'"}' | $ws hook-heartbeat
-age=$(( EPOCHSECONDS - $(stat -f %m $WS_STATE/leases/${p:t}) ))
+age=$(( EPOCHSECONDS - $(mtime $WS_STATE/leases/${p:t}) ))
 check "parent heartbeat touches its lease" yes $([[ $age -lt 5 ]] && print yes || print no)
 print -r -- '{"session_id":"s1","agent_id":"a0123456789abcdef","cwd":"'$WS_PRIMARY'"}' | $ws hook-subagent-stop
 bad=$($ws | awk 'NR==1 {h=index($0, "HOLDER"); next} /^repo/ && (substr($0, h-1, 1) != " " || substr($0, h, 1) == " ") {n++} END {print n+0}')
@@ -266,7 +269,7 @@ d=$($ws hold --session n1 --pid $np2 --name task-a)
 check "hold re-adopts by session after pid change" "$root/t/repo-2" "$d"
 touch -t 202001010000 $WS_STATE/leases/repo-2
 $ws touch --session n1 --pid $np2
-age=$(( EPOCHSECONDS - $(stat -f %m $WS_STATE/leases/repo-2) ))
+age=$(( EPOCHSECONDS - $(mtime $WS_STATE/leases/repo-2) ))
 check "touch heartbeats the lease" yes "$([[ $age -lt 5 ]] && print yes || print no)"
 $ws release --session n1 --pid $np2
 check "release frees the lease" "" "$(lease repo-2)"
