@@ -417,7 +417,7 @@ describe_holder() {
 }
 
 reassigned_msg() {  # name holder
-  print -r -- "Workspace $1 was reassigned to $2 while this session was idle. It is no longer yours: do not edit, build, or run jj there. Note the change ID of your work (jj log), then call EnterWorktree with a short task name to get a new workspace and continue there with \`jj new <change>\`. Do not call ExitWorktree; it would release nothing."
+  print -r -- "Workspace $1 was reassigned to $2 while this session was idle. It is no longer yours: do not edit, build, or run jj there. Call ExitWorktree with action \"keep\" (this leaves the new holder's lease alone), then EnterWorktree with a short task name to get a new workspace. Find your change with \`jj log\` there and continue with \`jj new <change>\`."
 }
 
 cmd_claim() {
